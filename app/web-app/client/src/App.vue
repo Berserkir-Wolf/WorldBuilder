@@ -33,7 +33,7 @@ const tableDefinitions = {
     label: 'Characters',
     fields: [
       { name: 'name', label: 'Name' },
-      { name: 'type', label: 'Type', options: ['Player Character', 'DM Character', 'NPC', 'Guild', 'Military', 'Business', 'Misc'] },
+      { name: 'type', label: 'Type', options: ['Player Character', 'DM Character', 'NPC', 'Guild', 'Military', 'Business', 'Church/Religion', 'Deity', 'Demon', 'Sponsor', 'Misc'] },
       { name: 'role', label: 'Role' },
       { name: 'location', label: 'Location', type: 'number', optionsSource: 'locations' },
       { name: 'affiliation', label: 'Affiliation', type: 'number', optionsSource: 'characters' }
@@ -52,7 +52,8 @@ const tableDefinitions = {
       { name: 'race', label: 'Race' },
       { name: 'characterClass', label: 'Class' },
       { name: 'level', label: 'Level', type: 'number' },
-      { name: 'alignment', label: 'Alignment' }
+      { name: 'alignment', label: 'Alignment' },
+      { name: 'sponsor', label: 'Sponsor', type: 'number', optionsSource: 'characters' }
     ]
   },
   reputation: {
@@ -120,6 +121,13 @@ const selectedLocationId = ref(null);
 const characterNoteForm = ref({ note: '' });
 const locationNoteForm = ref({ note: '' });
 const reputationForm = ref({ targetId: '', adjustment: '', note: '' });
+const showCharacterNoteDialog = ref(false);
+const showLocationNoteDialog = ref(false);
+const showReputationDialog = ref(false);
+const imageFileInput = ref(null);
+const imageExists = ref(false);
+const imageRevision = ref(0);
+let imageRequestId = 0;
 const definition = computed(() => tableDefinitions[tableName.value]);
 const databaseTables = computed(() => Object.entries(tableDefinitions).filter(([name]) => !['users', 'applicationsettings'].includes(name)));
 const databaseTableNames = computed(() => databaseTables.value.map(([name]) => name));
@@ -172,6 +180,20 @@ const filteredRecords = computed(() => {
 });
 const selectedCharacter = computed(() => records.value.find((character) => Number(character.id) === Number(selectedCharacterId.value)) || null);
 const selectedLocation = computed(() => records.value.find((location) => Number(location.id) === Number(selectedLocationId.value)) || null);
+const imageEntity = computed(() => {
+  if (page.value !== 'view') return null;
+  if (tableName.value === 'characters' && selectedCharacter.value) {
+    return { resource: 'characters', id: selectedCharacter.value.id };
+  }
+  if (tableName.value === 'locations' && selectedLocation.value) {
+    return { resource: 'locations', id: selectedLocation.value.id };
+  }
+  return null;
+});
+const imageEntityKey = computed(() => imageEntity.value ? `${imageEntity.value.resource}:${imageEntity.value.id}` : '');
+const imageUrl = computed(() => imageEntity.value
+  ? `${apiUrl(`${imageEntity.value.resource}/${imageEntity.value.id}/image`)}?v=${imageRevision.value}`
+  : '');
 const selectedCharacterDetails = computed(() => {
   if (!selectedCharacter.value) return null;
   return relatedCharacterDetails.value.find((details) => Number(details.characterId) === Number(selectedCharacter.value.id)) || null;
@@ -404,6 +426,76 @@ function usesSelectField(field) {
   return Boolean(field.options || field.optionsSource);
 }
 
+watch(imageEntityKey, async (entityKey) => {
+  const requestId = ++imageRequestId;
+  imageExists.value = false;
+  if (!entityKey) return;
+
+  try {
+    const response = await fetch(imageUrl.value, { method: 'HEAD', credentials: 'same-origin' });
+    if (response.status === 401) {
+      authenticated.value = false;
+      authUser.value = null;
+      return;
+    }
+    if (!response.ok && response.status !== 404) throw new Error('Unable to check for an entity image.');
+    if (requestId === imageRequestId) imageExists.value = response.ok;
+  } catch (error) {
+    if (requestId === imageRequestId) {
+      message.value = { severity: 'error', text: error.message || 'Unable to check for an entity image.' };
+    }
+  }
+});
+
+function chooseEntityImage() {
+  if (canWrite.value && imageEntity.value) imageFileInput.value?.click();
+}
+
+async function uploadEntityImage(event) {
+  const file = event.target.files?.[0];
+  const entity = imageEntity.value;
+  if (!file || !entity || !canWrite.value) return;
+  const entityKey = `${entity.resource}:${entity.id}`;
+  const imageEndpoint = apiUrl(`${entity.resource}/${entity.id}/image`);
+
+  try {
+    if (!['image/jpeg', 'image/png'].includes(file.type)) {
+      throw new Error('Choose a JPEG or PNG image.');
+    }
+    if (file.size > 25 * 1024 * 1024) {
+      throw new Error('Image must be 25 MiB or smaller.');
+    }
+
+    const bitmap = await createImageBitmap(file);
+    const { width, height } = bitmap;
+    bitmap.close();
+    if (width > 4096 || height > 4096) {
+      throw new Error('Image dimensions must not exceed 4096 by 4096 pixels.');
+    }
+
+    const response = await fetch(imageEndpoint, {
+      method: 'PUT',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': file.type },
+      body: file
+    });
+    if (!response.ok) {
+      const result = await response.json().catch(() => ({}));
+      throw new Error(result.error || 'Unable to upload image.');
+    }
+
+    if (imageEntityKey.value === entityKey) {
+      imageExists.value = true;
+      imageRevision.value += 1;
+    }
+    message.value = { severity: 'success', text: 'Image uploaded.' };
+  } catch (error) {
+    message.value = { severity: 'error', text: error.message || 'Unable to upload image.' };
+  } finally {
+    event.target.value = '';
+  }
+}
+
 function resetCharacterDetailsState() {
   characterDetailsForm.value = emptyCharacterDetailsForm();
   characterDetailsRecordId.value = null;
@@ -479,6 +571,7 @@ async function addCharacterNote() {
   const result = await response.json().catch(() => ({}));
   if (!response.ok) throw new Error(result.error || 'Unable to add character note.');
   characterNoteForm.value.note = '';
+  showCharacterNoteDialog.value = false;
   await loadLinkedViewData();
 }
 
@@ -498,6 +591,7 @@ async function addLocationNote() {
   const result = await response.json().catch(() => ({}));
   if (!response.ok) throw new Error(result.error || 'Unable to add location note.');
   locationNoteForm.value.note = '';
+  showLocationNoteDialog.value = false;
   await loadLinkedViewData();
 }
 
@@ -512,6 +606,12 @@ async function addCharacterReputation() {
     message.value = { severity: 'error', text: 'Target character is required.' };
     return;
   }
+
+function openLocationNoteDialog() {
+  if (!canWrite.value || !selectedLocation.value) return;
+  locationNoteForm.value.note = '';
+  showLocationNoteDialog.value = true;
+}
   if (adjustment === null || Number.isNaN(adjustment)) {
     message.value = { severity: 'error', text: 'Adjustment is required.' };
     return;
@@ -526,7 +626,20 @@ async function addCharacterReputation() {
   if (!response.ok) throw new Error(result.error || 'Unable to add reputation entry.');
 
   reputationForm.value = { targetId: '', adjustment: '', note: '' };
+  showReputationDialog.value = false;
   await loadLinkedViewData();
+}
+
+function openCharacterNoteDialog() {
+  if (!canWrite.value || !selectedCharacter.value) return;
+  characterNoteForm.value.note = '';
+  showCharacterNoteDialog.value = true;
+}
+
+function openReputationDialog() {
+  if (!canWrite.value || !selectedCharacter.value) return;
+  reputationForm.value = { targetId: '', adjustment: '', note: '' };
+  showReputationDialog.value = true;
 }
 
 function openReputationEntryDetails(targetId) {
@@ -1059,6 +1172,14 @@ function startAddRecord() {
   showEditorForm.value = true;
 }
 
+async function openCreateForCurrentView() {
+  if (!canWrite.value || !canEditCurrentTable.value) return;
+  if (page.value === 'view') {
+    await navigate(tablePagePath(tableName.value, 'edit'));
+  }
+  startAddRecord();
+}
+
 async function saveRecord() {
   if (!canWrite.value || !canEditCurrentTable.value) return;
   const payload = {};
@@ -1285,6 +1406,14 @@ onMounted(() => {
             </v-card-text>
           </v-card>
 
+          <input
+            ref="imageFileInput"
+            type="file"
+            accept="image/jpeg,image/png"
+            class="d-none"
+            @change="uploadEntityImage"
+          />
+
           <v-card v-if="page === 'edit' && canWrite && canEditCurrentTable && showEditorForm" class="mb-4">
             <v-card-title>{{ editingId === null ? 'Add' : 'Edit' }} {{ definition.label }}</v-card-title>
             <v-card-text>
@@ -1331,11 +1460,20 @@ onMounted(() => {
                         variant="outlined"
                       />
                       <v-text-field
-                        v-else
+                        v-else-if="!usesSelectField(field)"
                         v-model="characterDetailsForm[field.name]"
                         :label="field.label"
                         :required="field.required"
                         :type="field.type || 'text'"
+                        variant="outlined"
+                      />
+                      <v-select
+                        v-else
+                        v-model="characterDetailsForm[field.name]"
+                        :label="field.label"
+                        :required="field.required"
+                        :items="getFieldOptions(field)"
+                        clearable
                         variant="outlined"
                       />
                     </v-col>
@@ -1374,7 +1512,17 @@ onMounted(() => {
                     hide-details
                   />
                   <v-card v-if="selectedCharacter" variant="tonal" class="mb-4">
-                    <v-card-title>{{ selectedCharacter.name || `Character #${selectedCharacter.id}` }}</v-card-title>
+                    <v-card-title class="d-flex align-start justify-space-between ga-4">
+                      <span>{{ selectedCharacter.name || `Character #${selectedCharacter.id}` }}</span>
+                      <div class="d-flex flex-column align-end ga-2 entity-image-actions">
+                        <a v-if="imageExists" :href="imageUrl" target="_blank" rel="noopener noreferrer" aria-label="View full-size character image">
+                          <v-img :src="imageUrl" width="120" height="120" cover class="entity-image-thumbnail" />
+                        </a>
+                        <v-btn v-if="canWrite" size="small" variant="outlined" prepend-icon="mdi-image-plus" @click="chooseEntityImage">
+                          {{ imageExists ? 'Replace image' : 'Upload image' }}
+                        </v-btn>
+                      </div>
+                    </v-card-title>
                     <v-card-text>
                       <div>Type: {{ formatValue(selectedCharacter.type) || 'n/a' }}</div>
                       <div>Affiliation: {{ relatedCharacters.find((entry) => Number(entry.id) === Number(selectedCharacter.affiliation))?.name || 'None' }}</div>
@@ -1400,23 +1548,13 @@ onMounted(() => {
                     </v-card-actions>
                   </v-card>
                   <v-card v-if="canWrite && selectedCharacter" class="mb-4">
-                    <v-card-title>Add character note</v-card-title>
-                    <v-card-text>
-                      <v-textarea v-model="characterNoteForm.note" label="Note" variant="outlined" rows="3" />
-                    </v-card-text>
                     <v-card-actions>
-                      <v-btn color="primary" @click="addCharacterNote">Add note</v-btn>
+                      <v-btn color="primary" variant="outlined" @click="openCharacterNoteDialog">Add note</v-btn>
                     </v-card-actions>
                   </v-card>
                   <v-card v-if="canWrite && selectedCharacter">
-                    <v-card-title>Add reputation entry</v-card-title>
-                    <v-card-text>
-                      <v-select v-model="reputationForm.targetId" :items="characterSelectItems" label="Target character" variant="outlined" class="mb-3" />
-                      <v-text-field v-model="reputationForm.adjustment" label="Adjustment" type="number" variant="outlined" class="mb-3" />
-                      <v-textarea v-model="reputationForm.note" label="Note" rows="3" variant="outlined" />
-                    </v-card-text>
                     <v-card-actions>
-                      <v-btn color="primary" @click="addCharacterReputation">Add reputation</v-btn>
+                      <v-btn color="primary" variant="outlined" @click="openReputationDialog">Add reputation entry</v-btn>
                     </v-card-actions>
                   </v-card>
                   <v-card v-if="selectedCharacter && selectedReputationEntries.length" class="mb-4">
@@ -1451,7 +1589,17 @@ onMounted(() => {
                     hide-details
                   />
                   <v-card v-if="selectedLocation" variant="tonal" class="mb-4">
-                    <v-card-title>{{ selectedLocation.name || `Location #${selectedLocation.id}` }}</v-card-title>
+                    <v-card-title class="d-flex align-start justify-space-between ga-4">
+                      <span>{{ selectedLocation.name || `Location #${selectedLocation.id}` }}</span>
+                      <div class="d-flex flex-column align-end ga-2 entity-image-actions">
+                        <a v-if="imageExists" :href="imageUrl" target="_blank" rel="noopener noreferrer" aria-label="View full-size location image">
+                          <v-img :src="imageUrl" width="120" height="120" cover class="entity-image-thumbnail" />
+                        </a>
+                        <v-btn v-if="canWrite" size="small" variant="outlined" prepend-icon="mdi-image-plus" @click="chooseEntityImage">
+                          {{ imageExists ? 'Replace image' : 'Upload image' }}
+                        </v-btn>
+                      </div>
+                    </v-card-title>
                     <v-card-text>
                       <div>Affiliation: {{ selectedLocationResidents.length ? selectedLocationResidents.map((entry) => `${entry.id}:${formatValue(entry.name)}`).join(' | ') : 'None' }}</div>
                       <div>Location: Parent {{ formatValue(selectedLocation.parentLocation) || 'None' }}</div>
@@ -1464,25 +1612,24 @@ onMounted(() => {
                     </v-card-actions>
                   </v-card>
                   <v-card v-if="canWrite && selectedLocation">
-                    <v-card-title>Add location note</v-card-title>
-                    <v-card-text>
-                      <v-textarea v-model="locationNoteForm.note" label="Note" variant="outlined" rows="3" />
-                    </v-card-text>
                     <v-card-actions>
-                      <v-btn color="primary" @click="addLocationNote">Add note</v-btn>
+                      <v-btn color="primary" variant="outlined" @click="openLocationNoteDialog">Add note</v-btn>
                     </v-card-actions>
                   </v-card>
                 </template>
                 <template v-else-if="page === 'view' && tableName === 'sessionnotes'">
-                  <v-card v-for="entry in records" :key="`session-note-${entry.id}`" variant="tonal" class="mb-4">
-                    <v-card-title>{{ formatValue(entry.createdAt) }}</v-card-title>
-                    <v-card-text style="white-space: pre-wrap;">{{ entry.notes || 'No notes.' }}</v-card-text>
-                    <v-card-actions v-if="canWrite">
-                      <v-btn variant="outlined" @click="editRecordFromView(entry)">Edit session note</v-btn>
-                    </v-card-actions>
-                  </v-card>
+                  <v-list v-if="records.length" lines="two">
+                    <v-list-item v-for="entry in records" :key="`session-note-${entry.id}`">
+                      <template #title>{{ formatValue(entry.createdAt) }}</template>
+                      <template #subtitle>{{ entry.notes || 'No notes.' }}</template>
+                      <template #append>
+                        <v-btn v-if="canWrite" size="small" variant="outlined" @click="editRecordFromView(entry)">Edit</v-btn>
+                      </template>
+                    </v-list-item>
+                  </v-list>
                   <v-alert v-if="!records.length" type="info" variant="tonal">No records found.</v-alert>
                 </template>
+
                 <v-list v-else-if="tableName !== 'sessionnotes' && filteredRecords.length" lines="two">
                   <v-list-item v-for="record in filteredRecords" :key="record.id">
                     <template #title>
@@ -1512,18 +1659,62 @@ onMounted(() => {
                   </v-list-item>
                 </v-list>
                 <v-alert v-else-if="tableName !== 'sessionnotes'" type="info" variant="tonal">No records found.</v-alert>
+
+                <v-dialog v-model="showCharacterNoteDialog" max-width="640">
+                  <v-card>
+                    <v-card-title>Add character note</v-card-title>
+                    <v-card-text>
+                      <v-textarea v-model="characterNoteForm.note" label="Note" variant="outlined" rows="4" autofocus />
+                    </v-card-text>
+                    <v-card-actions>
+                      <v-spacer />
+                      <v-btn variant="text" @click="showCharacterNoteDialog = false">Cancel</v-btn>
+                      <v-btn color="primary" @click="addCharacterNote">Save note</v-btn>
+                    </v-card-actions>
+                  </v-card>
+                </v-dialog>
+
+                <v-dialog v-model="showLocationNoteDialog" max-width="640">
+                  <v-card>
+                    <v-card-title>Add location note</v-card-title>
+                    <v-card-text>
+                      <v-textarea v-model="locationNoteForm.note" label="Note" variant="outlined" rows="4" autofocus />
+                    </v-card-text>
+                    <v-card-actions>
+                      <v-spacer />
+                      <v-btn variant="text" @click="showLocationNoteDialog = false">Cancel</v-btn>
+                      <v-btn color="primary" @click="addLocationNote">Save note</v-btn>
+                    </v-card-actions>
+                  </v-card>
+                </v-dialog>
+
+                <v-dialog v-model="showReputationDialog" max-width="640">
+                  <v-card>
+                    <v-card-title>Add reputation entry</v-card-title>
+                    <v-card-text>
+                      <v-select v-model="reputationForm.targetId" :items="characterSelectItems" label="Target character" variant="outlined" class="mb-3" />
+                      <v-text-field v-model="reputationForm.adjustment" label="Adjustment" type="number" variant="outlined" class="mb-3" />
+                      <v-textarea v-model="reputationForm.note" label="Note" rows="4" variant="outlined" />
+                    </v-card-text>
+                    <v-card-actions>
+                      <v-spacer />
+                      <v-btn variant="text" @click="showReputationDialog = false">Cancel</v-btn>
+                      <v-btn color="primary" @click="addCharacterReputation">Save reputation</v-btn>
+                    </v-card-actions>
+                  </v-card>
+                </v-dialog>
               </template>
             </v-card-text>
           </v-card>
 
           <v-btn
-            v-if="page === 'edit' && canWrite && canEditCurrentTable"
+            v-if="(page === 'edit' || page === 'view') && canWrite && canEditCurrentTable"
             icon="mdi-plus"
             color="primary"
             size="large"
             elevation="8"
             class="edit-fab"
-            @click="startAddRecord"
+            @click="openCreateForCurrentView"
           />
         </v-container>
 
@@ -1663,10 +1854,18 @@ onMounted(() => {
   opacity: .9;
 }
 
-.edit-fab {
+  .edit-fab {
   position: fixed;
   right: 24px;
   bottom: 24px;
   z-index: 20;
+}
+
+.entity-image-actions {
+  flex: 0 0 auto;
+}
+
+.entity-image-thumbnail {
+  border-radius: 4px;
 }
 </style>

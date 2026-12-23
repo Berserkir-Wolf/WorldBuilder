@@ -8,6 +8,16 @@ The application version is maintained in [`app/web-app/package.json`](https://gi
 
 Changes that have not yet been included in a versioned release.
 
+## [0.0.7] - 2026-12-23
+
+Entity image uploads for character and location details.
+
+### Added
+
+- Added database-backed JPEG and PNG images for characters and locations, limited to 4096 pixels per dimension and 25 MiB.
+- Added detail-page thumbnails that open the original image in a new tab.
+- Added database migration `1.6.0` for entity image storage.
+
 ## [0.0.5] - 2026-11-01
 
 Session notes, dedicated view/edit routes, and viewer/edit navigation refinements.
