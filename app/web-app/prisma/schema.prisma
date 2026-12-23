@@ -42,22 +42,36 @@ model ApplicationSetting {
 }
 
 model Location {
-  id             Int     @id @default(autoincrement())
+  id             Int          @id @default(autoincrement())
   name           String?
   description    String?
-  parentLocation Int?    @map("parent_location")
+  parentLocation Int?         @map("parent_location")
+  image          EntityImage?
 
   @@map("locations")
 }
 
 model Character {
-  id       Int     @id @default(autoincrement())
+  id       Int          @id @default(autoincrement())
   name     String?
   type     String?
   role     String?
   location Int?
+  image    EntityImage?
 
   @@map("characters")
+}
+
+model EntityImage {
+  id          Int       @id @default(autoincrement())
+  locationId  Int?      @unique @map("location_id")
+  characterId Int?      @unique @map("character_id")
+  contentType String    @map("content_type")
+  data        Bytes
+  location    Location? @relation(fields: [locationId], references: [id], onDelete: Cascade)
+  character   Character? @relation(fields: [characterId], references: [id], onDelete: Cascade)
+
+  @@map("entityimages")
 }
 
 model CharacterDetail {

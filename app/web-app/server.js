@@ -577,6 +577,132 @@ function serializeRecord(resource, record) {
 
 apiRouter.use(requireAuth);
 
+const acceptedImageTypes = new Set(['image/jpeg', 'image/png']);
+const maxImageBytes = 25 * 1024 * 1024;
+const imageEntityFields = { locations: 'locationId', characters: 'characterId' };
+
+function getImageEntityField(resourceName) {
+    return imageEntityFields[resourceName];
+}
+
+function validateImageDimensions(data, contentType) {
+    if (contentType === 'image/png') {
+        const signature = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+        if (data.length < 24 || !data.subarray(0, 8).equals(signature) || data.toString('ascii', 12, 16) !== 'IHDR') return null;
+        return { width: data.readUInt32BE(16), height: data.readUInt32BE(20) };
+    }
+
+    if (contentType !== 'image/jpeg' || data.length < 4 || data[0] !== 0xff || data[1] !== 0xd8) return null;
+
+    const frameMarkers = new Set([0xc0, 0xc1, 0xc2, 0xc3, 0xc5, 0xc6, 0xc7, 0xc9, 0xca, 0xcb, 0xcd, 0xce, 0xcf]);
+    let position = 2;
+    while (position < data.length) {
+        if (data[position] !== 0xff) return null;
+        while (position < data.length && data[position] === 0xff) position += 1;
+        const marker = data[position];
+        position += 1;
+        if (marker === 0xd9 || marker === 0xda) break;
+        if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) continue;
+        if (position + 2 > data.length) return null;
+
+        const segmentLength = data.readUInt16BE(position);
+        if (segmentLength < 2 || position + segmentLength > data.length) return null;
+        if (frameMarkers.has(marker)) {
+            if (segmentLength < 7) return null;
+            return { height: data.readUInt16BE(position + 3), width: data.readUInt16BE(position + 5) };
+        }
+        position += segmentLength;
+    }
+    return null;
+}
+
+function parseImageUpload(req, res, next) {
+    express.raw({ type: () => true, limit: maxImageBytes })(req, res, (error) => {
+        if (!error) return next();
+        if (error.type === 'entity.too.large') {
+            return res.status(413).json({ error: 'Image must be 25 MiB or smaller.' });
+        }
+        logError('Image upload parsing failed.', error);
+        return res.status(400).json({ error: 'Invalid image upload.' });
+    });
+}
+
+function requireAcceptedImageType(req, res, next) {
+    const contentType = String(req.headers['content-type'] || '').split(';')[0].trim().toLowerCase();
+    if (!acceptedImageTypes.has(contentType)) {
+        return res.status(415).json({ error: 'Only JPEG and PNG images are supported.' });
+    }
+    req.imageContentType = contentType;
+    return next();
+}
+
+apiRouter.head('/:resource/:id/image', async (req, res) => {
+    const field = getImageEntityField(req.params.resource);
+    if (!field) return res.status(404).end();
+
+    try {
+        const image = await prisma.entityImage.findUnique({
+            where: { [field]: getRecordId(req.params.id) },
+            select: { id: true }
+        });
+        return image ? res.status(200).end() : res.status(404).end();
+    } catch (error) {
+        logError('Entity image lookup failed.', error);
+        return res.status(500).end();
+    }
+});
+
+apiRouter.get('/:resource/:id/image', async (req, res) => {
+    const field = getImageEntityField(req.params.resource);
+    if (!field) return res.status(404).json({ error: 'Unknown image resource.' });
+
+    try {
+        const image = await prisma.entityImage.findUnique({
+            where: { [field]: getRecordId(req.params.id) },
+            select: { contentType: true, data: true }
+        });
+        if (!image) return res.status(404).json({ error: 'Image not found.' });
+        return res
+            .set('Content-Type', image.contentType)
+            .set('X-Content-Type-Options', 'nosniff')
+            .set('Cache-Control', 'private, max-age=3600')
+            .send(Buffer.from(image.data));
+    } catch (error) {
+        logError('Entity image read failed.', error);
+        return res.status(500).json({ error: 'Unable to load image.' });
+    }
+});
+
+apiRouter.put('/:resource/:id/image', requireResourceWriteAccess, requireAcceptedImageType, parseImageUpload, async (req, res) => {
+    const field = getImageEntityField(req.params.resource);
+    if (!field) return res.status(404).json({ error: 'Unknown image resource.' });
+    if (!Buffer.isBuffer(req.body) || req.body.length === 0) {
+        return res.status(400).json({ error: 'An image file is required.' });
+    }
+
+    const dimensions = validateImageDimensions(req.body, req.imageContentType);
+    if (!dimensions || dimensions.width < 1 || dimensions.height < 1) {
+        return res.status(400).json({ error: 'The uploaded file is not a valid JPEG or PNG image.' });
+    }
+    if (dimensions.width > 4096 || dimensions.height > 4096) {
+        return res.status(400).json({ error: 'Image dimensions must not exceed 4096 by 4096 pixels.' });
+    }
+
+    try {
+        const id = getRecordId(req.params.id);
+        await prisma.entityImage.upsert({
+            where: { [field]: id },
+            create: { [field]: id, contentType: req.imageContentType, data: req.body },
+            update: { contentType: req.imageContentType, data: req.body }
+        });
+        logActivity(`entity_image ${req.params.resource}#${id} uploaded by ${getUserLabel(req.user)}`);
+        return res.status(204).send();
+    } catch (error) {
+        logError('Entity image upload failed.', error);
+        return res.status(400).json({ error: 'Unable to save image. Confirm the selected entity exists.' });
+    }
+});
+
 apiRouter.get('/:resource', requireResourceReadAccess, async (req, res) => {
     const resource = getResource(req.params.resource);
     if (!resource) {

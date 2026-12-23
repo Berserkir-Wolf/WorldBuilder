@@ -216,10 +216,57 @@ const authPaths = {
     }
 };
 
-const paths = resourceNames.reduce((allPaths, resourceName) => ({
-    ...allPaths,
-    ...resourcePaths(resourceName)
-}), authPaths);
+const paths = {
+    ...resourceNames.reduce((allPaths, resourceName) => ({
+        ...allPaths,
+        ...resourcePaths(resourceName)
+    }), authPaths),
+    ...['locations', 'characters'].reduce((allPaths, resourceName) => ({
+        ...allPaths,
+        [`/api/${resourceName}/{id}/image`]: {
+            parameters: [{
+                name: 'id',
+                in: 'path',
+                required: true,
+                schema: { type: 'integer', minimum: 1 }
+            }],
+            get: {
+                summary: `Get the image for a ${resourceName.slice(0, -1)}`,
+                operationId: `get${resourceName}Image`,
+                tags: [resourceName],
+                responses: {
+                    200: {
+                        description: 'Original image returned successfully.',
+                        content: {
+                            'image/jpeg': { schema: { type: 'string', format: 'binary' } },
+                            'image/png': { schema: { type: 'string', format: 'binary' } }
+                        }
+                    },
+                    404: errorResponse
+                }
+            },
+            put: {
+                summary: `Upload or replace the image for a ${resourceName.slice(0, -1)}`,
+                operationId: `upload${resourceName}Image`,
+                tags: [resourceName],
+                requestBody: {
+                    required: true,
+                    content: {
+                        'image/jpeg': { schema: { type: 'string', format: 'binary' } },
+                        'image/png': { schema: { type: 'string', format: 'binary' } }
+                    }
+                },
+                responses: {
+                    204: { description: 'Image saved successfully.' },
+                    400: errorResponse,
+                    403: errorResponse,
+                    413: errorResponse,
+                    415: errorResponse
+                }
+            }
+        }
+    }), {})
+};
 
 const schemas = {
     Error: {

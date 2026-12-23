@@ -1,7 +1,7 @@
 const { PrismaClient } = require('@prisma/client');
 
 const prisma = new PrismaClient();
-const currentDatabaseVersion = '1.5.0';
+const currentDatabaseVersion = '1.6.0';
 
 const migrations = [
   {
@@ -123,6 +123,24 @@ const migrations = [
       const columnNames = columns.map((column) => column.name);
       if (!columnNames.includes('sponsor')) {
         await transaction.$executeRawUnsafe('ALTER TABLE characterdetails ADD COLUMN sponsor INTEGER');
+      }
+    }
+  },
+  {
+    version: '1.6.0',
+    up: async (transaction) => {
+      const provider = process.env.DATABASE_PROVIDER || 'sqlite';
+      if (provider === 'mysql') {
+        const tables = await transaction.$queryRawUnsafe("SELECT TABLE_NAME FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = 'entityimages'");
+        if (!tables.length) {
+          await transaction.$executeRawUnsafe('CREATE TABLE entityimages (id INTEGER NOT NULL AUTO_INCREMENT PRIMARY KEY, location_id INTEGER NULL UNIQUE, character_id INTEGER NULL UNIQUE, content_type VARCHAR(100) NOT NULL, data LONGBLOB NOT NULL, CONSTRAINT entityimages_location_id_fkey FOREIGN KEY (location_id) REFERENCES locations(id) ON DELETE CASCADE ON UPDATE CASCADE, CONSTRAINT entityimages_character_id_fkey FOREIGN KEY (character_id) REFERENCES characters(id) ON DELETE CASCADE ON UPDATE CASCADE)');
+        }
+        return;
+      }
+
+      const tables = await transaction.$queryRawUnsafe("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'entityimages'");
+      if (!tables.length) {
+        await transaction.$executeRawUnsafe('CREATE TABLE entityimages (id INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT, location_id INTEGER UNIQUE, character_id INTEGER UNIQUE, content_type TEXT NOT NULL, data BLOB NOT NULL, CONSTRAINT entityimages_location_id_fkey FOREIGN KEY (location_id) REFERENCES locations(id) ON DELETE CASCADE ON UPDATE CASCADE, CONSTRAINT entityimages_character_id_fkey FOREIGN KEY (character_id) REFERENCES characters(id) ON DELETE CASCADE ON UPDATE CASCADE)');
       }
     }
   }

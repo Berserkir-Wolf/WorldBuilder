@@ -124,6 +124,10 @@ const reputationForm = ref({ targetId: '', adjustment: '', note: '' });
 const showCharacterNoteDialog = ref(false);
 const showLocationNoteDialog = ref(false);
 const showReputationDialog = ref(false);
+const imageFileInput = ref(null);
+const imageExists = ref(false);
+const imageRevision = ref(0);
+let imageRequestId = 0;
 const definition = computed(() => tableDefinitions[tableName.value]);
 const databaseTables = computed(() => Object.entries(tableDefinitions).filter(([name]) => !['users', 'applicationsettings'].includes(name)));
 const databaseTableNames = computed(() => databaseTables.value.map(([name]) => name));
@@ -176,6 +180,20 @@ const filteredRecords = computed(() => {
 });
 const selectedCharacter = computed(() => records.value.find((character) => Number(character.id) === Number(selectedCharacterId.value)) || null);
 const selectedLocation = computed(() => records.value.find((location) => Number(location.id) === Number(selectedLocationId.value)) || null);
+const imageEntity = computed(() => {
+  if (page.value !== 'view') return null;
+  if (tableName.value === 'characters' && selectedCharacter.value) {
+    return { resource: 'characters', id: selectedCharacter.value.id };
+  }
+  if (tableName.value === 'locations' && selectedLocation.value) {
+    return { resource: 'locations', id: selectedLocation.value.id };
+  }
+  return null;
+});
+const imageEntityKey = computed(() => imageEntity.value ? `${imageEntity.value.resource}:${imageEntity.value.id}` : '');
+const imageUrl = computed(() => imageEntity.value
+  ? `${apiUrl(`${imageEntity.value.resource}/${imageEntity.value.id}/image`)}?v=${imageRevision.value}`
+  : '');
 const selectedCharacterDetails = computed(() => {
   if (!selectedCharacter.value) return null;
   return relatedCharacterDetails.value.find((details) => Number(details.characterId) === Number(selectedCharacter.value.id)) || null;
@@ -406,6 +424,76 @@ function editableFields(table) {
 
 function usesSelectField(field) {
   return Boolean(field.options || field.optionsSource);
+}
+
+watch(imageEntityKey, async (entityKey) => {
+  const requestId = ++imageRequestId;
+  imageExists.value = false;
+  if (!entityKey) return;
+
+  try {
+    const response = await fetch(imageUrl.value, { method: 'HEAD', credentials: 'same-origin' });
+    if (response.status === 401) {
+      authenticated.value = false;
+      authUser.value = null;
+      return;
+    }
+    if (!response.ok && response.status !== 404) throw new Error('Unable to check for an entity image.');
+    if (requestId === imageRequestId) imageExists.value = response.ok;
+  } catch (error) {
+    if (requestId === imageRequestId) {
+      message.value = { severity: 'error', text: error.message || 'Unable to check for an entity image.' };
+    }
+  }
+});
+
+function chooseEntityImage() {
+  if (canWrite.value && imageEntity.value) imageFileInput.value?.click();
+}
+
+async function uploadEntityImage(event) {
+  const file = event.target.files?.[0];
+  const entity = imageEntity.value;
+  if (!file || !entity || !canWrite.value) return;
+  const entityKey = `${entity.resource}:${entity.id}`;
+  const imageEndpoint = apiUrl(`${entity.resource}/${entity.id}/image`);
+
+  try {
+    if (!['image/jpeg', 'image/png'].includes(file.type)) {
+      throw new Error('Choose a JPEG or PNG image.');
+    }
+    if (file.size > 25 * 1024 * 1024) {
+      throw new Error('Image must be 25 MiB or smaller.');
+    }
+
+    const bitmap = await createImageBitmap(file);
+    const { width, height } = bitmap;
+    bitmap.close();
+    if (width > 4096 || height > 4096) {
+      throw new Error('Image dimensions must not exceed 4096 by 4096 pixels.');
+    }
+
+    const response = await fetch(imageEndpoint, {
+      method: 'PUT',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': file.type },
+      body: file
+    });
+    if (!response.ok) {
+      const result = await response.json().catch(() => ({}));
+      throw new Error(result.error || 'Unable to upload image.');
+    }
+
+    if (imageEntityKey.value === entityKey) {
+      imageExists.value = true;
+      imageRevision.value += 1;
+    }
+    message.value = { severity: 'success', text: 'Image uploaded.' };
+  } catch (error) {
+    message.value = { severity: 'error', text: error.message || 'Unable to upload image.' };
+  } finally {
+    event.target.value = '';
+  }
 }
 
 function resetCharacterDetailsState() {
@@ -1318,6 +1406,14 @@ onMounted(() => {
             </v-card-text>
           </v-card>
 
+          <input
+            ref="imageFileInput"
+            type="file"
+            accept="image/jpeg,image/png"
+            class="d-none"
+            @change="uploadEntityImage"
+          />
+
           <v-card v-if="page === 'edit' && canWrite && canEditCurrentTable && showEditorForm" class="mb-4">
             <v-card-title>{{ editingId === null ? 'Add' : 'Edit' }} {{ definition.label }}</v-card-title>
             <v-card-text>
@@ -1416,7 +1512,17 @@ onMounted(() => {
                     hide-details
                   />
                   <v-card v-if="selectedCharacter" variant="tonal" class="mb-4">
-                    <v-card-title>{{ selectedCharacter.name || `Character #${selectedCharacter.id}` }}</v-card-title>
+                    <v-card-title class="d-flex align-start justify-space-between ga-4">
+                      <span>{{ selectedCharacter.name || `Character #${selectedCharacter.id}` }}</span>
+                      <div class="d-flex flex-column align-end ga-2 entity-image-actions">
+                        <a v-if="imageExists" :href="imageUrl" target="_blank" rel="noopener noreferrer" aria-label="View full-size character image">
+                          <v-img :src="imageUrl" width="120" height="120" cover class="entity-image-thumbnail" />
+                        </a>
+                        <v-btn v-if="canWrite" size="small" variant="outlined" prepend-icon="mdi-image-plus" @click="chooseEntityImage">
+                          {{ imageExists ? 'Replace image' : 'Upload image' }}
+                        </v-btn>
+                      </div>
+                    </v-card-title>
                     <v-card-text>
                       <div>Type: {{ formatValue(selectedCharacter.type) || 'n/a' }}</div>
                       <div>Affiliation: {{ relatedCharacters.find((entry) => Number(entry.id) === Number(selectedCharacter.affiliation))?.name || 'None' }}</div>
@@ -1483,7 +1589,17 @@ onMounted(() => {
                     hide-details
                   />
                   <v-card v-if="selectedLocation" variant="tonal" class="mb-4">
-                    <v-card-title>{{ selectedLocation.name || `Location #${selectedLocation.id}` }}</v-card-title>
+                    <v-card-title class="d-flex align-start justify-space-between ga-4">
+                      <span>{{ selectedLocation.name || `Location #${selectedLocation.id}` }}</span>
+                      <div class="d-flex flex-column align-end ga-2 entity-image-actions">
+                        <a v-if="imageExists" :href="imageUrl" target="_blank" rel="noopener noreferrer" aria-label="View full-size location image">
+                          <v-img :src="imageUrl" width="120" height="120" cover class="entity-image-thumbnail" />
+                        </a>
+                        <v-btn v-if="canWrite" size="small" variant="outlined" prepend-icon="mdi-image-plus" @click="chooseEntityImage">
+                          {{ imageExists ? 'Replace image' : 'Upload image' }}
+                        </v-btn>
+                      </div>
+                    </v-card-title>
                     <v-card-text>
                       <div>Affiliation: {{ selectedLocationResidents.length ? selectedLocationResidents.map((entry) => `${entry.id}:${formatValue(entry.name)}`).join(' | ') : 'None' }}</div>
                       <div>Location: Parent {{ formatValue(selectedLocation.parentLocation) || 'None' }}</div>
@@ -1738,10 +1854,18 @@ onMounted(() => {
   opacity: .9;
 }
 
-.edit-fab {
+  .edit-fab {
   position: fixed;
   right: 24px;
   bottom: 24px;
   z-index: 20;
+}
+
+.entity-image-actions {
+  flex: 0 0 auto;
+}
+
+.entity-image-thumbnail {
+  border-radius: 4px;
 }
 </style>
