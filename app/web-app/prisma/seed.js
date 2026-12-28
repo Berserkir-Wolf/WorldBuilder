@@ -112,7 +112,7 @@ async function seedLocations() {
   ];
 
   for (const location of locations) {
-    await upsertById(prisma.location, location);
+    await prisma.location.create({ data: location });
   }
 }
 
@@ -124,7 +124,7 @@ async function seedCharacters() {
   ];
 
   for (const character of characters) {
-    await upsertById(prisma.character, character);
+    await prisma.character.create({ data: character });
   }
 }
 
@@ -158,12 +158,36 @@ async function seedReputation() {
 }
 
 async function main() {
+  const existingDataCounts = await Promise.all([
+    prisma.applicationSetting.count(),
+    prisma.user.count(),
+    prisma.location.count(),
+    prisma.character.count(),
+    prisma.characterDetail.count(),
+    prisma.reputation.count(),
+    prisma.characterNote.count(),
+    prisma.locationNote.count(),
+    prisma.sessionNote.count(),
+    prisma.entityImage.count(),
+    prisma.session.count()
+  ]);
+  const isFreshDatabase = existingDataCounts.every((count) => count === 0);
+  const seedState = await prisma.applicationSetting.findUnique({ where: { settingName: 'demodataseeded' } });
+
   await seedUsers();
   await seedApplicationSettings();
-  await seedLocations();
-  await seedCharacters();
-  await seedCharacterDetails();
-  await seedReputation();
+
+  if (!seedState) {
+    if (isFreshDatabase) {
+      await seedLocations();
+      await seedCharacters();
+      await seedCharacterDetails();
+      await seedReputation();
+    }
+    await prisma.applicationSetting.create({
+      data: { settingName: 'demodataseeded', settingValue: 'true' }
+    });
+  }
 }
 
 main()
