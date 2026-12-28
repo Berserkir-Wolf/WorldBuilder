@@ -111,6 +111,9 @@ const appNameForm = ref('');
 const baseUrlForm = ref('/');
 const baseUrlLocked = ref(false);
 const baseUrlSource = ref('database');
+const trustedProxiesForm = ref('');
+const trustedProxiesLocked = ref(false);
+const trustedProxiesSource = ref('database');
 const versions = ref({ appVersion: '', dbVersion: '' });
 const newUser = ref({ name: '', email: '', username: '', password: '', canWrite: false, isAdministrator: false, mustResetPassword: true });
 const relatedCharacters = ref([]);
@@ -287,6 +290,7 @@ function getPageForPath(path) {
   if (relativePath === '/login') return 'login';
   if (relativePath === '/reset-password') return 'reset-password';
   if (relativePath === '/admin') return 'admin';
+  if (relativePath === '/settings') return 'settings';
   if (relativePath === '/edit/characters' || relativePath === '/edit/locations' || relativePath === '/edit/sessions') return 'edit';
   return 'view';
 }
@@ -321,7 +325,7 @@ function syncTableFromPath(path) {
 
 function detectBasePathFromLocation() {
   const pathname = window.location.pathname.replace(/\/$/, '') || '/';
-  const routeRoots = ['/login', '/reset-password', '/admin', '/edit', '/view', '/character', '/location', '/sessions'];
+  const routeRoots = ['/login', '/reset-password', '/admin', '/settings', '/edit', '/view', '/character', '/location', '/sessions'];
 
   for (const routeRoot of routeRoots) {
     if (pathname === routeRoot || pathname.startsWith(`${routeRoot}/`)) return '';
@@ -811,6 +815,7 @@ async function navigate(path, { replace = false } = {}) {
   syncTableFromPath(window.location.pathname);
   page.value = getPageForPath(window.location.pathname);
   if (page.value === 'admin') await loadAdminData();
+  else if (page.value === 'settings') await loadSettings();
   else if (page.value === 'view' || page.value === 'edit') await loadRecords();
 }
 
@@ -832,14 +837,15 @@ async function resolveRoute() {
     setRoute('/reset-password');
     return;
   }
-  if (path === '/admin') {
+  if (path === '/admin' || path === '/settings') {
     if (!authUser.value.isAdministrator) {
       setRoute('/');
       await loadRecords();
       return;
     }
-    setRoute('/admin');
-    await loadAdminData();
+    setRoute(path);
+    if (path === '/settings') await loadSettings();
+    else await loadAdminData();
     return;
   }
 
@@ -866,7 +872,8 @@ async function resolveRoute() {
 }
 
 async function navigateFromUser(path) {
-  if (path === '/admin' && !authUser.value?.isAdministrator) return;
+  if ((path === '/admin' || path === '/settings') && !authUser.value?.isAdministrator) return;
+  userMenuOpen.value = false;
   await navigate(path);
 }
 
@@ -1012,9 +1019,9 @@ async function initializeAuth() {
     const currentRelativePath = getRelativePath(window.location.pathname);
     const queryReturn = new URLSearchParams(window.location.search).get('return');
     const requestedPath = currentRelativePath === '/login' ? queryReturn : `${currentRelativePath}${window.location.search}`;
-    returnPath.value = requestedPath && /^\/(?:character|location)\?id=\d+$/.test(requestedPath)
+    returnPath.value = requestedPath && (/^\/(?:character|location)\?id=\d+$/.test(requestedPath) || ['/admin', '/settings'].includes(requestedPath))
       ? requestedPath
-      : requestedPath === '/admin' ? '/admin' : '/';
+      : '/';
     const response = await fetch(apiUrl('auth/me'), { credentials: 'same-origin' });
     if (response.ok) {
       const result = await response.json();
@@ -1083,13 +1090,6 @@ async function loadAdminData() {
   if (versionsResponse.ok) {
     versions.value = await versionsResponse.json();
   }
-  const baseUrlResponse = await fetch(apiUrl('admin/settings/baseurl'));
-  if (baseUrlResponse.ok) {
-    const baseUrl = await baseUrlResponse.json();
-    baseUrlForm.value = baseUrl.baseUrl || '/';
-    baseUrlLocked.value = Boolean(baseUrl.locked);
-    baseUrlSource.value = baseUrl.source || 'database';
-  }
   if (selectedAdminUserId.value !== null) {
     const selectedUser = adminUsers.value.find((user) => user.id === selectedAdminUserId.value);
     if (selectedUser) {
@@ -1105,21 +1105,42 @@ async function loadAdminData() {
     } else {
       selectedAdminUserId.value = null;
     }
-
-async function saveBaseUrl() {
-  if (baseUrlLocked.value) return;
-  const response = await fetch(apiUrl('admin/settings/baseurl'), {
-    method: 'PUT',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ baseUrl: baseUrlForm.value })
-  });
-  const result = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(result.error || 'Unable to save base URL.');
-  baseUrlForm.value = result.baseUrl || '/';
-  message.value = { severity: 'success', text: 'Base URL saved. Restart required to apply route prefix changes.' };
-}
   }
   appNameForm.value = (await settingResponse.json()).appName;
+}
+
+async function loadSettings() {
+  try {
+    const [baseResponse, proxyResponse] = await Promise.all([
+      fetch(apiUrl('admin/settings/baseurl')),
+      fetch(apiUrl('admin/settings/trusted-proxies'))
+    ]);
+    if (!baseResponse.ok || !proxyResponse.ok) throw new Error('Unable to load settings.');
+    const base = await baseResponse.json();
+    const proxies = await proxyResponse.json();
+    baseUrlForm.value = base.baseUrl;
+    baseUrlLocked.value = base.locked;
+    baseUrlSource.value = base.source;
+    trustedProxiesForm.value = proxies.trustedProxies;
+    trustedProxiesLocked.value = proxies.locked;
+    trustedProxiesSource.value = proxies.source;
+  } catch (error) {
+    message.value = { severity: 'error', text: error.message };
+  }
+}
+
+async function saveSetting(endpoint, body, successMessage) {
+  try {
+    const response = await fetch(apiUrl(`admin/settings/${endpoint}`), {
+      method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)
+    });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error || 'Unable to save settings.');
+    message.value = { severity: 'success', text: successMessage };
+    await loadSettings();
+  } catch (error) {
+    message.value = { severity: 'error', text: error.message };
+  }
 }
 
 async function saveAppName() {
@@ -1221,7 +1242,8 @@ async function login() {
     if (authUser.value.mustResetPassword) {
       setRoute('/reset-password');
     } else {
-      await navigate(returnPath.value, { replace: true });
+      const requiresAdmin = ['/admin', '/settings'].includes(returnPath.value);
+      await navigate(requiresAdmin && !authUser.value.isAdministrator ? '/' : returnPath.value, { replace: true });
     }
   } catch (error) {
     loginError.value = error.message;
@@ -1363,7 +1385,8 @@ onMounted(() => {
     page.value = getPageForPath(window.location.pathname);
     syncTableFromPath(window.location.pathname);
     if (authenticated.value && (page.value === 'view' || page.value === 'edit')) loadRecords();
-    if (authenticated.value && page.value === 'admin') loadAdminData();
+    if (authenticated.value && page.value === 'admin' && authUser.value?.isAdministrator) loadAdminData();
+    if (authenticated.value && page.value === 'settings' && authUser.value?.isAdministrator) loadSettings();
   });
   initializeAuth();
 });
@@ -1438,6 +1461,7 @@ onMounted(() => {
                 </v-btn>
               </template>
               <v-list density="comfortable">
+                <v-list-item v-if="authUser?.isAdministrator" title="Settings" prepend-icon="mdi-cog" :href="routeHref('/settings')" @click="navigateFromLink($event, '/settings', { requireAdmin: true })" />
                 <v-list-item title="Change password" prepend-icon="mdi-key" @click="openChangePassword" />
                 <v-list-item title="Sign out" prepend-icon="mdi-logout" @click="logout" />
               </v-list>
@@ -1884,7 +1908,29 @@ onMounted(() => {
           />
         </v-container>
 
-        <v-container v-else class="py-6">
+        <v-container v-else-if="page === 'settings' && authUser?.isAdministrator" class="py-6">
+          <v-card>
+            <v-card-title>Settings</v-card-title>
+            <v-card-text>
+              <div class="text-h6 mb-2">Base URL</div>
+              <p class="text-medium-emphasis mb-3">Use a path prefix for reverse proxy hosting. Changes require an application restart.</p>
+              <div class="d-flex flex-wrap ga-3 mb-2">
+                <v-text-field v-model="baseUrlForm" label="Base URL" variant="outlined" :readonly="baseUrlLocked" hide-details />
+                <v-btn color="primary" :disabled="baseUrlLocked" @click="saveSetting('baseurl', { baseUrl: baseUrlForm }, 'Base URL saved. Restart required to apply route prefix changes.')">Save base URL</v-btn>
+              </div>
+              <p class="text-medium-emphasis mb-4">Source: {{ baseUrlSource }}{{ baseUrlLocked ? ' (locked)' : '' }}</p>
+              <div class="text-h6 mb-2">Trusted proxies</div>
+              <p class="text-medium-emphasis mb-3">Enter trusted proxy IP addresses or CIDR ranges, separated by commas. Leave empty to trust no proxies. Changes apply immediately.</p>
+              <div class="d-flex flex-wrap ga-3 mb-2">
+                <v-text-field v-model="trustedProxiesForm" label="Trusted proxies" placeholder="192.0.2.10, 2001:db8::/32" variant="outlined" :readonly="trustedProxiesLocked" hide-details />
+                <v-btn color="primary" :disabled="trustedProxiesLocked" @click="saveSetting('trusted-proxies', { trustedProxies: trustedProxiesForm }, 'Trusted proxies saved.')">Save trusted proxies</v-btn>
+              </div>
+              <p class="text-medium-emphasis">Source: {{ trustedProxiesSource }}{{ trustedProxiesLocked ? ' (locked)' : '' }}</p>
+            </v-card-text>
+          </v-card>
+        </v-container>
+
+        <v-container v-else-if="page === 'admin' && authUser?.isAdministrator" class="py-6">
           <v-card class="mb-4">
             <v-card-title>Administrator</v-card-title>
             <v-card-text>
@@ -1893,14 +1939,6 @@ onMounted(() => {
                 <v-text-field v-model="appNameForm" aria-label="Application name" label="Application name" variant="outlined" hide-details />
                 <v-btn color="primary" @click="saveAppName">Save name</v-btn>
               </div>
-
-              <div class="text-h6 mb-2">Base URL</div>
-              <p class="text-medium-emphasis mb-3">Use a base URL path prefix for reverse proxy hosting. Environment variable values are locked.</p>
-              <div class="d-flex flex-wrap ga-3 mb-2">
-                <v-text-field v-model="baseUrlForm" aria-label="Base URL" label="Base URL" variant="outlined" :disabled="baseUrlLocked" hide-details />
-                <v-btn color="primary" :disabled="baseUrlLocked" @click="saveBaseUrl">Save base URL</v-btn>
-              </div>
-              <p class="text-medium-emphasis mb-4">Source: {{ baseUrlSource }}{{ baseUrlLocked ? ' (locked)' : '' }}</p>
 
               <div class="text-h6 mb-2">Versions</div>
               <p class="text-medium-emphasis mb-3">Versions are managed programmatically and cannot be edited from the admin interface.</p>

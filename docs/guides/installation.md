@@ -64,9 +64,12 @@ Supported environment variables for the `web` service:
   - SQLite example: `/app/data/worldbuilder.db` or `file:/app/data/worldbuilder.db`
   - MySQL example: `mysql://user:password@host:3306/worldbuilder`
 - `BASE_URL`
-  - Default: `/`
-  - Use `/` for direct hosting, or a path like `/worldbuilder` behind a reverse proxy.
-  - Absolute URLs are accepted; only the path part is used for routing.
+  - If unset or empty, use the saved administrator setting (default `/`). A non-empty environment value takes precedence and is read-only in Settings.
+  - Use `/` for direct hosting, or a path like `/worldbuilder` behind a reverse proxy. Absolute URLs are accepted; only the path part is used for routing. Changes require an application restart.
+  - When a path prefix is configured, requests to `/` redirect to the prefix with a trailing slash, preserving the query string.
+- `TRUSTED_PROXIES`
+  - If unset or empty, use the saved administrator setting (default: trust no proxies). A non-empty value takes precedence and is read-only in Settings.
+  - Comma-separated proxy IP addresses and CIDR ranges, for example `192.0.2.10,2001:db8::/32`. Only configure addresses controlled by your deployment; `0.0.0.0/0` and `::/0` are not accepted.
 - `UPLOAD_FOLDER`
   - Default: `/app/data/uploads`
   - File-system path used for uploads.
@@ -82,6 +85,12 @@ Supported environment variables for the `web` service:
 - `ADMIN_PASSWORD`
   - Optional, but recommended on first run.
   - Bootstrap administrator password.
+
+#### Reverse proxy configuration
+
+Administrators can open Settings from the user menu to configure the base URL and trusted proxy addresses. A proxy must forward the configured path prefix to the application unchanged; `X-Forwarded-Prefix` is not used. The application supports `X-Forwarded-For`, `X-Forwarded-Proto`, and `X-Forwarded-Host`, as well as RFC 7239 `Forwarded`, only when the immediate peer is trusted. If both formats are present, `X-Forwarded-*` takes precedence. `X-Real-IP` is not interpreted.
+
+Restrict direct access to the application port and have every trusted proxy overwrite or sanitize client-supplied `Forwarded` and `X-Forwarded-*` headers. Include only proxies actually under your control, including every trusted hop in a chain. HTTPS termination must set `X-Forwarded-Proto: https` or `Forwarded: proto=https`; production session cookies then receive the `Secure` attribute. Use a strong `SESSION_SECRET` and HTTPS for production.
 
 #### MySQL connection variables (used when `DATABASE_PROVIDER=mysql` and `DATABASE_URL` is not set)
 
