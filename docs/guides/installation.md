@@ -66,6 +66,7 @@ Supported environment variables for the `web` service:
 - `BASE_URL`
   - If unset or empty, use the saved administrator setting (default `/`). A non-empty environment value takes precedence and is read-only in Settings.
   - Use `/` for direct hosting, or a path like `/worldbuilder` behind a reverse proxy. Absolute URLs are accepted; only the path part is used for routing. Changes require an application restart.
+  - When a path prefix is configured, requests to `/` redirect to the prefix with a trailing slash, preserving the query string.
 - `TRUSTED_PROXIES`
   - If unset or empty, use the saved administrator setting (default: trust no proxies). A non-empty value takes precedence and is read-only in Settings.
   - Comma-separated proxy IP addresses and CIDR ranges, for example `192.0.2.10,2001:db8::/32`. Only configure addresses controlled by your deployment; `0.0.0.0/0` and `::/0` are not accepted.

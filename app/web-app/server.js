@@ -894,6 +894,15 @@ function mountApplicationRoutes(currentBasePath) {
     const openApiDocument = createOpenApiDocument(currentBasePath);
     const appRootPath = currentBasePath || '/';
 
+    if (currentBasePath) {
+        if (currentBasePath.startsWith('//')) throw new Error('Base URL path must not begin with two slashes.');
+        app.get('/', (req, res) => {
+            const queryIndex = req.originalUrl.indexOf('?');
+            const query = queryIndex === -1 ? '' : req.originalUrl.slice(queryIndex);
+            res.redirect(302, `${currentBasePath}/${query}`);
+        });
+    }
+
     app.use(`${currentBasePath}/api/auth`, authRouter);
     app.use(`${currentBasePath}/api/admin`, adminRouter);
     app.use(`${currentBasePath}/api`, apiRouter);
