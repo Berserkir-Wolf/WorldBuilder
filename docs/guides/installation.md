@@ -163,7 +163,7 @@ The `/sessions` page displays each session note entry directly using the entry d
 
 ### Database migrations
 
-The application stores the current database version in the `dbversion` row of `applicationsettings`. On startup, Prisma synchronizes the models, seeds missing baseline data, and applies pending application migrations in `app/web-app/prisma/migrate.js`.
+The application stores the current database version in the `dbversion` row of `applicationsettings`. On startup, Prisma synchronizes the models, seeds missing baseline data, and applies pending application migrations in `app/web-app/prisma/migrate.js`. Sample characters, locations, details, and reputation are inserted only once for a genuinely empty database; a persistent seed marker prevents deleted sample records from being restored on later startups.
 
 To add a future migration:
 

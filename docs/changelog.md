@@ -8,9 +8,17 @@ The application version is maintained in [`app/web-app/package.json`](https://gi
 
 Changes that have not yet been included in a versioned release.
 
+## [0.0.10] - 2026-12-28
+
 ### Changed
 
 - Redirect requests to `/` to the configured base URL path when a prefix is set.
+- Dismiss the mobile navigation drawer when the user taps outside it.
+
+### Fixed
+
+- Seed sample characters and locations only during first initialization of an empty database; subsequent startup no longer recreates deleted examples or overwrites existing entities.
+- Show location parents and affiliated characters by name rather than database ID, and omit the parent detail when no parent is set.
 
 ## [0.0.9] - 2026-12-28
 

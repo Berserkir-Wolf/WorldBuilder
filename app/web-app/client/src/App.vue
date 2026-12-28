@@ -262,6 +262,10 @@ const selectedLocationResidents = computed(() => {
   const selectedId = Number(selectedLocation.value.id);
   return relatedCharacters.value.filter((character) => Number(character.location) === selectedId);
 });
+const selectedLocationParent = computed(() => {
+  if (!selectedLocation.value?.parentLocation) return null;
+  return relatedLocations.value.find((location) => Number(location.id) === Number(selectedLocation.value.parentLocation)) || null;
+});
 
 function allowedTableNamesForPage(pageName) {
   if (pageName === 'edit') return editTables.value.map(([name]) => name);
@@ -1483,7 +1487,7 @@ onMounted(() => {
           :temporary="mobile"
           :rail="!mobile"
           :expanded="!mobile && menuOpen"
-          :scrim="false"
+          :scrim="mobile"
           disable-resize-watcher
           disable-route-watcher
           location="left"
@@ -1774,8 +1778,8 @@ onMounted(() => {
                       </div>
                     </v-card-title>
                     <v-card-text>
-                      <div>Affiliation: {{ selectedLocationResidents.length ? selectedLocationResidents.map((entry) => `${entry.id}:${formatValue(entry.name)}`).join(' | ') : 'None' }}</div>
-                      <div>Location: Parent {{ formatValue(selectedLocation.parentLocation) || 'None' }}</div>
+                      <div>Affiliation: {{ selectedLocationResidents.length ? selectedLocationResidents.map((entry) => formatValue(entry.name) || '(unnamed)').join(' | ') : 'None' }}</div>
+                      <div v-if="selectedLocationParent">Parent: {{ formatValue(selectedLocationParent.name) || '(unnamed)' }}</div>
                       <div>Reputation: {{ relatedReputation.filter((entry) => selectedLocationResidents.some((resident) => Number(resident.id) === Number(entry.characterId) || Number(resident.id) === Number(entry.targetId))).length }} linked entries</div>
                       <div>Details: {{ formatValue(selectedLocation.description) || 'None' }}</div>
                       <div>Notes: {{ selectedLocationNotes.length ? selectedLocationNotes.map((entry) => entry.note).join(' | ') : 'None' }}</div>
