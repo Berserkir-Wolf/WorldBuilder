@@ -1,5 +1,7 @@
 <script setup>
 import { computed, onMounted, ref, watch } from 'vue';
+import { useDisplay } from 'vuetify';
+import MarkdownIt from 'markdown-it';
 
 defineProps({ mode: { type: String, required: true } });
 defineEmits(['toggle-mode']);
@@ -43,12 +45,12 @@ const tableDefinitions = {
     label: 'Character details',
     fields: [
       { name: 'characterId', label: 'Character ID', type: 'number' },
-      { name: 'charisma', label: 'Charisma', type: 'number' },
-      { name: 'intelligence', label: 'Intelligence', type: 'number' },
-      { name: 'wisdom', label: 'Wisdom', type: 'number' },
+      { name: 'strength', label: 'Strength', type: 'number' },
       { name: 'dexterity', label: 'Dexterity', type: 'number' },
       { name: 'constitution', label: 'Constitution', type: 'number' },
-      { name: 'strength', label: 'Strength', type: 'number' },
+      { name: 'intelligence', label: 'Intelligence', type: 'number' },
+      { name: 'wisdom', label: 'Wisdom', type: 'number' },
+      { name: 'charisma', label: 'Charisma', type: 'number' },
       { name: 'race', label: 'Race' },
       { name: 'characterClass', label: 'Class' },
       { name: 'level', label: 'Level', type: 'number' },
@@ -80,6 +82,8 @@ const records = ref([]);
 const form = ref(emptyForm(tableDefinitions[defaultDatabaseTableName]));
 const editingId = ref(null);
 const showEditorForm = ref(false);
+const sessionLocationIds = ref([]);
+const sessionCharacterIds = ref([]);
 const characterFilter = ref('');
 const characterDetailsForm = ref(emptyCharacterDetailsForm());
 const characterDetailsRecordId = ref(null);
@@ -97,6 +101,7 @@ const appName = ref('WorldBuilder');
 const basePath = ref('');
 const page = ref(getPageForPath(window.location.pathname));
 const menuOpen = ref(false);
+const { mobile } = useDisplay();
 const userMenuOpen = ref(false);
 const returnPath = ref('/');
 const adminUsers = ref([]);
@@ -133,16 +138,16 @@ const databaseTables = computed(() => Object.entries(tableDefinitions).filter(([
 const databaseTableNames = computed(() => databaseTables.value.map(([name]) => name));
 const viewNavigationTableNames = ['characters', 'locations', 'sessionnotes'];
 const editableTableNames = ['characters', 'locations', 'sessionnotes'];
-const editNavigationTableNames = ['characters', 'locations', 'sessionnotes'];
 const editTables = computed(() => databaseTables.value.filter(([name]) => editableTableNames.includes(name)));
 const viewTables = computed(() => databaseTables.value.filter(([name]) => viewNavigationTableNames.includes(name)));
-const editNavigationTables = computed(() => databaseTables.value.filter(([name]) => editNavigationTableNames.includes(name)));
-const tableNavigationTables = computed(() => (isEditPage.value ? editNavigationTables.value : viewTables.value));
 const canWrite = computed(() => Boolean(authUser.value?.canWrite));
 const isAdminPage = computed(() => page.value === 'admin');
 const isEditPage = computed(() => page.value === 'edit');
 const canEditCurrentTable = computed(() => editableTableNames.includes(tableName.value));
 const characterDetailFields = computed(() => tableDefinitions.characterdetails.fields.filter((field) => !['id', 'characterId'].includes(field.name)));
+const characterStatNames = new Set(['strength', 'dexterity', 'constitution', 'intelligence', 'wisdom', 'charisma']);
+const characterStatFields = computed(() => characterDetailFields.value.filter((field) => characterStatNames.has(field.name)));
+const otherCharacterDetailFields = computed(() => characterDetailFields.value.filter((field) => !characterStatNames.has(field.name)));
 const showCharacterDetailsFields = computed(() => (
   page.value === 'edit'
   && tableName.value === 'characters'
@@ -181,6 +186,9 @@ const filteredRecords = computed(() => {
 const selectedCharacter = computed(() => records.value.find((character) => Number(character.id) === Number(selectedCharacterId.value)) || null);
 const selectedLocation = computed(() => records.value.find((location) => Number(location.id) === Number(selectedLocationId.value)) || null);
 const imageEntity = computed(() => {
+  if (page.value === 'edit' && showEditorForm.value && editingId.value !== null && ['characters', 'locations'].includes(tableName.value)) {
+    return { resource: tableName.value, id: editingId.value };
+  }
   if (page.value !== 'view') return null;
   if (tableName.value === 'characters' && selectedCharacter.value) {
     return { resource: 'characters', id: selectedCharacter.value.id };
@@ -256,20 +264,6 @@ function allowedTableNamesForPage(pageName) {
   if (pageName === 'edit') return editTables.value.map(([name]) => name);
   if (pageName === 'view') return viewTables.value.map(([name]) => name);
   return databaseTableNames.value;
-}
-
-function getNavigationLabel(name, table) {
-  if (!isEditPage.value) {
-    if (name === 'characters') return 'Character';
-    if (name === 'locations') return 'Location';
-    if (name === 'sessionnotes') return 'Sessions';
-    return table.label;
-  }
-
-  if (name === 'characters') return 'Character';
-  if (name === 'locations') return 'Location';
-  if (name === 'sessionnotes') return 'Sessions';
-  return table.label;
 }
 
 function supportsCharacterDetailsType(type) {
@@ -402,6 +396,89 @@ function apiUrl(name) {
   return withBasePath(`/api/${name}`);
 }
 
+function entityPath(resource, id) {
+  return `${resource === 'locations' ? '/location' : '/character'}?id=${encodeURIComponent(id)}`;
+}
+
+const sessionMarkdown = new MarkdownIt({ html: false, breaks: true });
+
+function sessionEntityData(entry) {
+  const named = new Map();
+  for (const [resource, entities] of [['locations', optionLocations.value], ['characters', optionCharacters.value]]) {
+    for (const entity of entities) {
+      const name = String(entity.name || '').trim();
+      if (!name) continue;
+      const key = name.toLocaleLowerCase();
+      const matches = named.get(key) || [];
+      matches.push({ ...entity, resource, name });
+      named.set(key, matches);
+    }
+  }
+  const candidates = [...named.values()].filter((matches) => matches.length === 1).map(([entity]) => entity)
+    .sort((left, right) => right.name.length - left.name.length);
+  const locations = new Map(optionLocations.value.filter((entity) => (entry.locationIds || []).includes(entity.id)).map((entity) => [entity.id, entity]));
+  const characters = new Map(optionCharacters.value.filter((entity) => (entry.characterIds || []).includes(entity.id)).map((entity) => [entity.id, entity]));
+  const tokens = sessionMarkdown.parse(entry.notes || '', {});
+
+  for (const block of tokens) {
+    if (block.type !== 'inline' || !block.children) continue;
+    let linkDepth = 0;
+    const children = [];
+    for (const token of block.children) {
+      if (token.type === 'link_open') linkDepth += 1;
+      if (token.type === 'text' && linkDepth === 0) {
+        let remaining = token.content;
+        while (remaining) {
+          let match = null;
+          for (const entity of candidates) {
+            const escaped = entity.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+            const expression = new RegExp(`(^|[^\\p{L}\\p{N}_])(${escaped})(?=$|[^\\p{L}\\p{N}_])`, 'iu');
+            const found = expression.exec(remaining);
+            if (!found) continue;
+            const start = found.index + found[1].length;
+            if (!match || start < match.start || (start === match.start && found[2].length > match.text.length)) {
+              match = { start, text: found[2], entity };
+            }
+          }
+          if (!match) {
+            const text = new token.constructor('text', '', 0);
+            text.content = remaining;
+            children.push(text);
+            break;
+          }
+          if (match.start > 0) {
+            const before = new token.constructor('text', '', 0);
+            before.content = remaining.slice(0, match.start);
+            children.push(before);
+          }
+          const open = new token.constructor('link_open', 'a', 1);
+          open.attrSet('href', withBasePath(entityPath(match.entity.resource, match.entity.id)));
+          const text = new token.constructor('text', '', 0);
+          text.content = match.text;
+          children.push(open, text, new token.constructor('link_close', 'a', -1));
+          const target = match.entity.resource === 'locations' ? locations : characters;
+          target.set(match.entity.id, match.entity);
+          remaining = remaining.slice(match.start + match.text.length);
+        }
+      } else {
+        children.push(token);
+      }
+      if (token.type === 'link_close') linkDepth -= 1;
+    }
+    block.children = children;
+  }
+
+  return {
+    html: sessionMarkdown.renderer.render(tokens, sessionMarkdown.options, {}),
+    locations: [...locations.values()],
+    characters: [...characters.values()]
+  };
+}
+
+const renderedSessions = computed(() => tableName.value === 'sessionnotes' && page.value === 'view'
+  ? records.value.map((entry) => ({ ...entry, rendered: sessionEntityData(entry) }))
+  : []);
+
 function emptyForm(table) {
   return Object.fromEntries(table.fields.filter((field) => field.name !== 'id' && !field.readonly).map((field) => [field.name, '']));
 }
@@ -469,8 +546,8 @@ async function uploadEntityImage(event) {
     const bitmap = await createImageBitmap(file);
     const { width, height } = bitmap;
     bitmap.close();
-    if (width > 4096 || height > 4096) {
-      throw new Error('Image dimensions must not exceed 4096 by 4096 pixels.');
+    if (width > 8000 || height > 8000) {
+      throw new Error('Image dimensions must not exceed 8000 by 8000 pixels.');
     }
 
     const response = await fetch(imageEndpoint, {
@@ -484,9 +561,10 @@ async function uploadEntityImage(event) {
       throw new Error(result.error || 'Unable to upload image.');
     }
 
+    imageRevision.value += 1;
     if (imageEntityKey.value === entityKey) {
+      imageRequestId += 1;
       imageExists.value = true;
-      imageRevision.value += 1;
     }
     message.value = { severity: 'success', text: 'Image uploaded.' };
   } catch (error) {
@@ -730,9 +808,8 @@ async function navigate(path, { replace = false } = {}) {
   const fullPath = withBasePath(path);
   if (replace) window.history.replaceState({}, '', fullPath);
   else window.history.pushState({}, '', fullPath);
-  syncTableFromPath(fullPath);
-  page.value = getPageForPath(fullPath);
-  menuOpen.value = false;
+  syncTableFromPath(window.location.pathname);
+  page.value = getPageForPath(window.location.pathname);
   if (page.value === 'admin') await loadAdminData();
   else if (page.value === 'view' || page.value === 'edit') await loadRecords();
 }
@@ -741,8 +818,8 @@ function setRoute(path, { replace = false } = {}) {
   const fullPath = withBasePath(path);
   if (replace) window.history.replaceState({}, '', fullPath);
   else window.history.pushState({}, '', fullPath);
-  syncTableFromPath(fullPath);
-  page.value = getPageForPath(fullPath);
+  syncTableFromPath(window.location.pathname);
+  page.value = getPageForPath(window.location.pathname);
 }
 
 async function resolveRoute() {
@@ -779,7 +856,7 @@ async function resolveRoute() {
   }
 
   if (path === '/' || path === '/character' || path === '/location' || path === '/sessions' || path === '/view' || path.startsWith('/view/')) {
-    setRoute(path === '/view' ? '/' : path);
+    setRoute(path === '/view' ? '/' : `${path}${window.location.search}`);
     await loadRecords();
     return;
   }
@@ -797,6 +874,12 @@ async function navigateFromMenu(path) {
   if (path === '/admin' && !authUser.value?.isAdministrator) return;
   if ((path === '/edit/characters' || path === '/edit/sessions') && !canWrite.value) return;
   await navigate(path);
+}
+
+function updateSelectedEntity(resource, id) {
+  const path = resource === 'characters' ? '/character' : '/location';
+  const nextPath = id === null ? path : entityPath(resource, id);
+  window.history.replaceState({}, '', withBasePath(nextPath));
 }
 
 function isPlainLeftClick(event) {
@@ -894,16 +977,24 @@ async function loadLinkedViewData() {
   relatedCharacterNotes.value = await characterNotesResponse.json();
   relatedLocationNotes.value = await locationNotesResponse.json();
 
+  const requestedIdValue = new URLSearchParams(window.location.search).get('id');
+  const requestedId = requestedIdValue && /^\d+$/.test(requestedIdValue) ? Number(requestedIdValue) : null;
   if (tableName.value === 'characters') {
     const firstCharacterId = relatedCharacters.value[0]?.id ?? null;
-    if (!selectedCharacterId.value || !relatedCharacters.value.some((character) => Number(character.id) === Number(selectedCharacterId.value))) {
+    if (requestedId !== null) {
+      selectedCharacterId.value = relatedCharacters.value.some((character) => character.id === requestedId) ? requestedId : null;
+      if (selectedCharacterId.value === null) message.value = { severity: 'error', text: 'Character not found.' };
+    } else if (!selectedCharacterId.value || !relatedCharacters.value.some((character) => Number(character.id) === Number(selectedCharacterId.value))) {
       selectedCharacterId.value = firstCharacterId;
     }
   }
 
   if (tableName.value === 'locations') {
     const firstLocationId = relatedLocations.value[0]?.id ?? null;
-    if (!selectedLocationId.value || !relatedLocations.value.some((location) => Number(location.id) === Number(selectedLocationId.value))) {
+    if (requestedId !== null) {
+      selectedLocationId.value = relatedLocations.value.some((location) => location.id === requestedId) ? requestedId : null;
+      if (selectedLocationId.value === null) message.value = { severity: 'error', text: 'Location not found.' };
+    } else if (!selectedLocationId.value || !relatedLocations.value.some((location) => Number(location.id) === Number(selectedLocationId.value))) {
       selectedLocationId.value = firstLocationId;
     }
   }
@@ -919,9 +1010,11 @@ async function initializeAuth() {
     }
 
     const currentRelativePath = getRelativePath(window.location.pathname);
-    const requestedPath = currentRelativePath === '/login' ? '/' : currentRelativePath;
     const queryReturn = new URLSearchParams(window.location.search).get('return');
-    returnPath.value = queryReturn === '/admin' || requestedPath === '/admin' ? '/admin' : '/';
+    const requestedPath = currentRelativePath === '/login' ? queryReturn : `${currentRelativePath}${window.location.search}`;
+    returnPath.value = requestedPath && /^\/(?:character|location)\?id=\d+$/.test(requestedPath)
+      ? requestedPath
+      : requestedPath === '/admin' ? '/admin' : '/';
     const response = await fetch(apiUrl('auth/me'), { credentials: 'same-origin' });
     if (response.ok) {
       const result = await response.json();
@@ -938,7 +1031,6 @@ async function initializeAuth() {
     } else {
       page.value = 'login';
       if (window.location.pathname !== pathWithBase('/login')) {
-        returnPath.value = window.location.pathname === '/admin' ? '/admin' : '/';
         window.history.replaceState({}, '', `${withBasePath('/login')}?return=${encodeURIComponent(returnPath.value)}`);
       }
     }
@@ -1129,7 +1221,7 @@ async function login() {
     if (authUser.value.mustResetPassword) {
       setRoute('/reset-password');
     } else {
-      await navigate('/');
+      await navigate(returnPath.value, { replace: true });
     }
   } catch (error) {
     loginError.value = error.message;
@@ -1157,6 +1249,8 @@ watch(tableName, () => {
   form.value = emptyForm(definition.value);
   editingId.value = null;
   showEditorForm.value = false;
+  sessionLocationIds.value = [];
+  sessionCharacterIds.value = [];
   characterFilter.value = '';
   resetCharacterDetailsState();
   if (authenticated.value && !isAdminPage.value) loadRecords();
@@ -1166,6 +1260,8 @@ function startAddRecord() {
   if (!canWrite.value) return;
   editingId.value = null;
   form.value = emptyForm(definition.value);
+  sessionLocationIds.value = [];
+  sessionCharacterIds.value = [];
   if (tableName.value === 'characters') {
     resetCharacterDetailsState();
   }
@@ -1188,6 +1284,10 @@ async function saveRecord() {
     const value = form.value[field.name];
     payload[field.name] = field.type === 'number' ? (value === '' ? null : Number(value)) : (value === '' ? null : value);
   });
+  if (tableName.value === 'sessionnotes') {
+    payload.locationIds = sessionLocationIds.value;
+    payload.characterIds = sessionCharacterIds.value;
+  }
   try {
     const existingEditingId = editingId.value;
     const response = await fetch(editingId.value === null ? apiUrl(tableName.value) : `${apiUrl(tableName.value)}/${editingId.value}`, {
@@ -1219,6 +1319,10 @@ function editRecord(record) {
   if (!canWrite.value || !canEditCurrentTable.value) return;
   editingId.value = record.id;
   form.value = Object.fromEntries(editableFields(definition.value).map((field) => [field.name, formatValue(record[field.name])]));
+  if (tableName.value === 'sessionnotes') {
+    sessionLocationIds.value = [...(record.locationIds || [])];
+    sessionCharacterIds.value = [...(record.characterIds || [])];
+  }
   if (tableName.value === 'characters') {
     const characterId = Number(record.id);
     if (Number.isInteger(characterId)) {
@@ -1257,6 +1361,7 @@ function cancelEdit() {
 onMounted(() => {
   window.addEventListener('popstate', () => {
     page.value = getPageForPath(window.location.pathname);
+    syncTableFromPath(window.location.pathname);
     if (authenticated.value && (page.value === 'view' || page.value === 'edit')) loadRecords();
     if (authenticated.value && page.value === 'admin') loadAdminData();
   });
@@ -1312,7 +1417,7 @@ onMounted(() => {
       <template v-else>
         <v-app-bar color="primary">
           <template #prepend>
-            <v-btn icon="mdi-menu" variant="text" color="white" aria-label="Open navigation" @click="menuOpen = !menuOpen" />
+            <v-btn icon="mdi-menu" variant="text" color="white" :aria-label="menuOpen ? 'Close navigation' : 'Open navigation'" :aria-expanded="menuOpen" aria-controls="main-navigation" @click="menuOpen = !menuOpen" />
           </template>
           <v-btn
             variant="text"
@@ -1347,42 +1452,73 @@ onMounted(() => {
           </div>
         </v-app-bar>
 
-        <v-navigation-drawer v-model="menuOpen" temporary location="left">
+        <v-navigation-drawer
+          id="main-navigation"
+          :model-value="mobile ? menuOpen : true"
+          :permanent="!mobile"
+          :temporary="mobile"
+          :rail="!mobile"
+          :expanded="!mobile && menuOpen"
+          :scrim="false"
+          disable-resize-watcher
+          disable-route-watcher
+          location="left"
+          @update:model-value="menuOpen = $event"
+        >
+          <div v-if="menuOpen" class="d-flex justify-end pa-2">
+            <v-btn icon="mdi-close" variant="text" aria-label="Close navigation" @click="menuOpen = false" />
+          </div>
           <v-list nav density="comfortable">
             <v-list-item
-              title="Home"
-              prepend-icon="mdi-home"
-              :href="routeHref('/character')"
-              @click="navigateFromLink($event, '/character')"
-            />
-            <v-list-item
               title="Character"
+              aria-label="View character"
               prepend-icon="mdi-account"
               :href="routeHref('/character')"
               @click="navigateFromLink($event, '/character')"
             />
             <v-list-item
               title="Location"
+              aria-label="View location"
               prepend-icon="mdi-map-marker"
               :href="routeHref('/location')"
               @click="navigateFromLink($event, '/location')"
             />
             <v-list-item
               title="Sessions"
+              aria-label="View sessions"
               prepend-icon="mdi-notebook"
               :href="routeHref('/sessions')"
               @click="navigateFromLink($event, '/sessions')"
             />
-            <v-list-item
-              v-if="canWrite"
-              title="Edit"
-              prepend-icon="mdi-pencil"
-              :href="routeHref('/edit/characters')"
-              @click="navigateFromLink($event, '/edit/characters', { requireWrite: true })"
-            />
+            <template v-if="canWrite">
+              <v-divider class="my-2" />
+              <v-list-subheader v-if="mobile || menuOpen">Edit</v-list-subheader>
+              <v-list-item
+                title="Character"
+                aria-label="Edit character"
+                prepend-icon="mdi-account-edit"
+                :href="routeHref('/edit/characters')"
+                @click="navigateFromLink($event, '/edit/characters', { requireWrite: true })"
+              />
+              <v-list-item
+                title="Location"
+                aria-label="Edit location"
+                prepend-icon="mdi-map-marker-outline"
+                :href="routeHref('/edit/locations')"
+                @click="navigateFromLink($event, '/edit/locations', { requireWrite: true })"
+              />
+              <v-list-item
+                title="Sessions"
+                aria-label="Edit sessions"
+                prepend-icon="mdi-notebook-edit"
+                :href="routeHref('/edit/sessions')"
+                @click="navigateFromLink($event, '/edit/sessions', { requireWrite: true })"
+              />
+            </template>
             <v-list-item
               v-if="authUser?.isAdministrator"
               title="Admin"
+              aria-label="Administration"
               prepend-icon="mdi-shield-account"
               :href="routeHref('/admin')"
               @click="navigateFromLink($event, '/admin', { requireAdmin: true })"
@@ -1391,21 +1527,6 @@ onMounted(() => {
         </v-navigation-drawer>
 
         <v-container v-if="page === 'view' || page === 'edit'" class="py-6">
-          <v-card class="mb-4">
-            <v-card-text class="d-flex flex-wrap ga-2">
-              <v-btn
-                v-for="[name, table] in tableNavigationTables"
-                :key="`table-link-${name}`"
-                :href="routeHref(tablePagePath(name))"
-                :variant="tableName === name ? 'flat' : 'outlined'"
-                :color="tableName === name ? 'primary' : undefined"
-                @click="navigateFromLink($event, tablePagePath(name), { requireWrite: page === 'edit' })"
-              >
-                {{ getNavigationLabel(name, table) }}
-              </v-btn>
-            </v-card-text>
-          </v-card>
-
           <input
             ref="imageFileInput"
             type="file"
@@ -1417,6 +1538,20 @@ onMounted(() => {
           <v-card v-if="page === 'edit' && canWrite && canEditCurrentTable && showEditorForm" class="mb-4">
             <v-card-title>{{ editingId === null ? 'Add' : 'Edit' }} {{ definition.label }}</v-card-title>
             <v-card-text>
+              <div v-if="['characters', 'locations'].includes(tableName)" class="mb-4">
+                <template v-if="editingId !== null">
+                  <div class="d-flex align-center flex-wrap ga-3">
+                    <a v-if="imageExists" :href="imageUrl" target="_blank" rel="noopener noreferrer" aria-label="View full-size image">
+                      <v-img :src="imageUrl" width="120" height="120" cover class="entity-image-thumbnail" />
+                    </a>
+                    <v-btn variant="outlined" prepend-icon="mdi-image-plus" @click="chooseEntityImage">
+                      {{ imageExists ? 'Replace image' : 'Upload image' }}
+                    </v-btn>
+                  </div>
+                  <div class="text-caption mt-2">Images are saved immediately.</div>
+                </template>
+                <div v-else class="text-caption">Save this record before uploading an image.</div>
+              </div>
               <v-form @submit.prevent="saveRecord">
                 <v-row>
                   <v-col v-for="field in editableFields(definition)" :key="field.name" cols="12" :md="field.multiline ? 12 : 4">
@@ -1447,36 +1582,47 @@ onMounted(() => {
                     />
                   </v-col>
                   <template v-if="showCharacterDetailsFields">
-                    <v-col cols="12">
-                      <div class="text-subtitle-1">Character Details</div>
+                    <template v-for="group in [{ title: 'Character Stats', fields: characterStatFields }, { title: 'Character Details', fields: otherCharacterDetailFields }]" :key="group.title">
+                      <v-col cols="12">
+                        <div class="text-subtitle-1">{{ group.title }}</div>
+                      </v-col>
+                      <v-col v-for="field in group.fields" :key="`character-details-${field.name}`" cols="12" :md="field.multiline ? 12 : 4">
+                        <v-textarea
+                          v-if="field.multiline"
+                          v-model="characterDetailsForm[field.name]"
+                          :label="field.label"
+                          :required="field.required"
+                          rows="3"
+                          variant="outlined"
+                        />
+                        <v-text-field
+                          v-else-if="!usesSelectField(field)"
+                          v-model="characterDetailsForm[field.name]"
+                          :label="field.label"
+                          :required="field.required"
+                          :type="field.type || 'text'"
+                          variant="outlined"
+                        />
+                        <v-select
+                          v-else
+                          v-model="characterDetailsForm[field.name]"
+                          :label="field.label"
+                          :required="field.required"
+                          :items="getFieldOptions(field)"
+                          clearable
+                          variant="outlined"
+                        />
+                      </v-col>
+                    </template>
+                  </template>
+                  <template v-if="tableName === 'sessionnotes'">
+                    <v-col cols="12" md="6">
+                      <v-autocomplete v-model="sessionLocationIds" label="Locations of interest" :items="optionLocations.map((entry) => ({ title: `${entry.id}: ${entry.name || '(unnamed)'}`, value: entry.id }))" multiple chips closable-chips variant="outlined" />
                     </v-col>
-                    <v-col v-for="field in characterDetailFields" :key="`character-details-${field.name}`" cols="12" :md="field.multiline ? 12 : 4">
-                      <v-textarea
-                        v-if="field.multiline"
-                        v-model="characterDetailsForm[field.name]"
-                        :label="field.label"
-                        :required="field.required"
-                        rows="3"
-                        variant="outlined"
-                      />
-                      <v-text-field
-                        v-else-if="!usesSelectField(field)"
-                        v-model="characterDetailsForm[field.name]"
-                        :label="field.label"
-                        :required="field.required"
-                        :type="field.type || 'text'"
-                        variant="outlined"
-                      />
-                      <v-select
-                        v-else
-                        v-model="characterDetailsForm[field.name]"
-                        :label="field.label"
-                        :required="field.required"
-                        :items="getFieldOptions(field)"
-                        clearable
-                        variant="outlined"
-                      />
+                    <v-col cols="12" md="6">
+                      <v-autocomplete v-model="sessionCharacterIds" label="Entities encountered" :items="optionCharacters.map((entry) => ({ title: `${entry.id}: ${entry.name || '(unnamed)'}`, value: entry.id }))" multiple chips closable-chips variant="outlined" />
                     </v-col>
+                    <v-col cols="12" class="pt-0 text-caption">Notes support Markdown. Unambiguous character and location names are linked automatically when viewed.</v-col>
                   </template>
                 </v-row>
                 <div class="d-flex ga-3">
@@ -1510,6 +1656,7 @@ onMounted(() => {
                     class="mb-4"
                     clearable
                     hide-details
+                    @update:model-value="updateSelectedEntity('characters', $event)"
                   />
                   <v-card v-if="selectedCharacter" variant="tonal" class="mb-4">
                     <v-card-title class="d-flex align-start justify-space-between ga-4">
@@ -1527,7 +1674,8 @@ onMounted(() => {
                       <div>Type: {{ formatValue(selectedCharacter.type) || 'n/a' }}</div>
                       <div>Affiliation: {{ relatedCharacters.find((entry) => Number(entry.id) === Number(selectedCharacter.affiliation))?.name || 'None' }}</div>
                       <div>Location: {{ relatedLocations.find((entry) => Number(entry.id) === Number(selectedCharacter.location))?.name || 'None' }}</div>
-                      <div>Details: {{ selectedCharacterDetails ? characterDetailFields.map((field) => `${field.label}: ${formatValue(selectedCharacterDetails[field.name])}`).join(' · ') : 'None' }}</div>
+                      <div>Character Stats: {{ selectedCharacterDetails ? characterStatFields.map((field) => `${field.label}: ${formatValue(selectedCharacterDetails[field.name])}`).join(' · ') : 'None' }}</div>
+                      <div>Details: {{ selectedCharacterDetails ? otherCharacterDetailFields.map((field) => `${field.label}: ${formatValue(selectedCharacterDetails[field.name])}`).join(' · ') : 'None' }}</div>
                       <div>
                         Reputation:
                         <template v-if="selectedCharacterReputationSummary.length">
@@ -1587,6 +1735,7 @@ onMounted(() => {
                     class="mb-4"
                     clearable
                     hide-details
+                    @update:model-value="updateSelectedEntity('locations', $event)"
                   />
                   <v-card v-if="selectedLocation" variant="tonal" class="mb-4">
                     <v-card-title class="d-flex align-start justify-space-between ga-4">
@@ -1618,15 +1767,32 @@ onMounted(() => {
                   </v-card>
                 </template>
                 <template v-else-if="page === 'view' && tableName === 'sessionnotes'">
-                  <v-list v-if="records.length" lines="two">
-                    <v-list-item v-for="entry in records" :key="`session-note-${entry.id}`">
-                      <template #title>{{ formatValue(entry.createdAt) }}</template>
-                      <template #subtitle>{{ entry.notes || 'No notes.' }}</template>
-                      <template #append>
-                        <v-btn v-if="canWrite" size="small" variant="outlined" @click="editRecordFromView(entry)">Edit</v-btn>
-                      </template>
-                    </v-list-item>
-                  </v-list>
+                  <v-card v-for="entry in renderedSessions" :key="`session-note-${entry.id}`" variant="tonal" class="mb-4">
+                    <v-card-title>{{ formatValue(entry.createdAt) }}</v-card-title>
+                    <v-card-text>
+                      <div v-if="entry.notes" class="session-markdown" v-html="entry.rendered.html" />
+                      <div v-else>No notes.</div>
+                      <div class="mt-3"><strong>Locations of interest:</strong>
+                        <template v-if="entry.rendered.locations.length">
+                          <span v-for="location in entry.rendered.locations" :key="`session-${entry.id}-location-${location.id}`" class="ml-2">
+                            <a :href="withBasePath(entityPath('locations', location.id))">{{ location.name || `Location #${location.id}` }}</a>
+                          </span>
+                        </template>
+                        <span v-else> None</span>
+                      </div>
+                      <div><strong>Entities encountered:</strong>
+                        <template v-if="entry.rendered.characters.length">
+                          <span v-for="character in entry.rendered.characters" :key="`session-${entry.id}-character-${character.id}`" class="ml-2">
+                            <a :href="withBasePath(entityPath('characters', character.id))">{{ character.name || `Character #${character.id}` }}</a>
+                          </span>
+                        </template>
+                        <span v-else> None</span>
+                      </div>
+                    </v-card-text>
+                    <v-card-actions v-if="canWrite">
+                      <v-btn size="small" variant="outlined" @click="editRecordFromView(entry)">Edit</v-btn>
+                    </v-card-actions>
+                  </v-card>
                   <v-alert v-if="!records.length" type="info" variant="tonal">No records found.</v-alert>
                 </template>
 
@@ -1859,6 +2025,11 @@ onMounted(() => {
   right: 24px;
   bottom: 24px;
   z-index: 20;
+}
+
+.v-navigation-drawer--rail:not(.v-navigation-drawer--expanded) :deep(.v-list-item__content),
+.v-navigation-drawer--rail:not(.v-navigation-drawer--expanded) :deep(.v-list-item__spacer) {
+  display: none;
 }
 
 .entity-image-actions {

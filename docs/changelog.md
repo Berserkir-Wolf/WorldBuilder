@@ -8,6 +8,16 @@ The application version is maintained in [`app/web-app/package.json`](https://gi
 
 Changes that have not yet been included in a versioned release.
 
+## [0.0.8] - 2026-12-28
+
+### Changed
+
+- Increased the maximum character and location image dimensions to 8000 by 8000 pixels. The 25 MiB file-size limit remains unchanged.
+- Enabled image uploads and replacements from character and location edit forms for users with write access.
+- Added Markdown session notes with explicit and automatic character/location links and lists of locations of interest and entities encountered.
+- Moved character, location, and session view/edit navigation into a persistent desktop icon rail that expands over the page; on mobile, navigation opens as a dismissible drawer.
+- Grouped the six ability scores under Character Stats on character view and edit pages.
+
 ## [0.0.7] - 2026-12-23
 
 Entity image uploads for character and location details.
