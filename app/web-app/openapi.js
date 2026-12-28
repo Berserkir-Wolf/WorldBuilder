@@ -4,7 +4,8 @@ const resourceNames = [
     'locations',
     'characters',
     'characterdetails',
-    'reputation'
+    'reputation',
+    'sessionnotes'
 ];
 
 const fieldSchemas = {
@@ -48,6 +49,11 @@ const fieldSchemas = {
         targetId: { type: 'integer', nullable: true },
         adjustment: { type: 'integer', nullable: true },
         note: { type: 'string', nullable: true }
+    },
+    sessionnotes: {
+        notes: { type: 'string', nullable: true, description: 'Session notes in Markdown.' },
+        locationIds: { type: 'array', uniqueItems: true, items: { type: 'integer', minimum: 1 } },
+        characterIds: { type: 'array', uniqueItems: true, items: { type: 'integer', minimum: 1 } }
     }
 };
 
@@ -65,6 +71,7 @@ function resourceSchema(resourceName) {
         type: 'object',
         properties: {
             id: { type: 'integer', readOnly: true },
+            ...(resourceName === 'sessionnotes' ? { createdAt: { type: 'string', format: 'date-time', readOnly: true } } : {}),
             ...fieldSchemas[resourceName]
         }
     };
