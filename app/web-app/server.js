@@ -649,8 +649,45 @@ async function getPayload(resource, body) {
     return payload;
 }
 
+const sessionNoteInclude = {
+    locations: { select: { locationId: true } },
+    characters: { select: { characterId: true } }
+};
+
+function sessionNoteOptions(resource) {
+    return resource.delegate === 'sessionNote' ? { include: sessionNoteInclude } : {};
+}
+
+function sessionNoteAssociations(body, isUpdate) {
+    const result = {};
+    for (const [field, relation, idField] of [
+        ['locationIds', 'locations', 'locationId'],
+        ['characterIds', 'characters', 'characterId']
+    ]) {
+        if (!Object.prototype.hasOwnProperty.call(body, field)) continue;
+        if (!Array.isArray(body[field]) || body[field].some((id) => !Number.isInteger(id) || id < 1)) {
+            throw new Error(`${field} must be an array of positive integer IDs.`);
+        }
+        const ids = [...new Set(body[field])];
+        result[relation] = {
+            ...(isUpdate ? { deleteMany: {} } : {}),
+            create: ids.map((id) => ({ [idField]: id }))
+        };
+    }
+    return result;
+}
+
 function serializeRecord(resource, record) {
-    return resource.delegate === 'user' ? publicUser(record) : record;
+    if (resource.delegate === 'user') return publicUser(record);
+    if (resource.delegate === 'sessionNote') {
+        const { locations, characters, ...note } = record;
+        return {
+            ...note,
+            locationIds: locations.map((entry) => entry.locationId),
+            characterIds: characters.map((entry) => entry.characterId)
+        };
+    }
+    return record;
 }
 
 apiRouter.use(requireAuth);
@@ -762,8 +799,8 @@ apiRouter.put('/:resource/:id/image', requireResourceWriteAccess, requireAccepte
     if (!dimensions || dimensions.width < 1 || dimensions.height < 1) {
         return res.status(400).json({ error: 'The uploaded file is not a valid JPEG or PNG image.' });
     }
-    if (dimensions.width > 4096 || dimensions.height > 4096) {
-        return res.status(400).json({ error: 'Image dimensions must not exceed 4096 by 4096 pixels.' });
+    if (dimensions.width > 8000 || dimensions.height > 8000) {
+        return res.status(400).json({ error: 'Image dimensions must not exceed 8000 by 8000 pixels.' });
     }
 
     try {
@@ -788,7 +825,7 @@ apiRouter.get('/:resource', requireResourceReadAccess, async (req, res) => {
     }
 
     try {
-        const records = await prisma[resource.delegate].findMany({ orderBy: { id: 'asc' } });
+        const records = await prisma[resource.delegate].findMany({ orderBy: { id: 'asc' }, ...sessionNoteOptions(resource) });
         return res.json(records.map((record) => serializeRecord(resource, record)));
     } catch (error) {
         logError('Database read failed.', error);
@@ -803,7 +840,9 @@ apiRouter.post('/:resource', requireResourceWriteAccess, async (req, res) => {
     }
 
     try {
-        const record = await prisma[resource.delegate].create({ data: await getPayload(resource, req.body) });
+        const payload = await getPayload(resource, req.body);
+        if (resource.delegate === 'sessionNote') Object.assign(payload, sessionNoteAssociations(req.body, false));
+        const record = await prisma[resource.delegate].create({ data: payload, ...sessionNoteOptions(resource) });
         logActivity(`database_entry ${resource.delegate}#${record.id} created by ${getUserLabel(req.user)}`);
         return res.status(201).json(serializeRecord(resource, record));
     } catch (error) {
@@ -819,9 +858,12 @@ apiRouter.put('/:resource/:id', requireResourceWriteAccess, async (req, res) => 
     }
 
     try {
+        const payload = await getPayload(resource, req.body);
+        if (resource.delegate === 'sessionNote') Object.assign(payload, sessionNoteAssociations(req.body, true));
         const record = await prisma[resource.delegate].update({
             where: { id: getRecordId(req.params.id) },
-            data: await getPayload(resource, req.body)
+            data: payload,
+            ...sessionNoteOptions(resource)
         });
         logActivity(`database_entry ${resource.delegate}#${record.id} modified by ${getUserLabel(req.user)}`);
         return res.json(serializeRecord(resource, record));

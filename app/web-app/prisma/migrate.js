@@ -1,7 +1,7 @@
 const { PrismaClient } = require('@prisma/client');
 
 const prisma = new PrismaClient();
-const currentDatabaseVersion = '1.6.0';
+const currentDatabaseVersion = '1.7.0';
 
 const migrations = [
   {
@@ -141,6 +141,24 @@ const migrations = [
       const tables = await transaction.$queryRawUnsafe("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'entityimages'");
       if (!tables.length) {
         await transaction.$executeRawUnsafe('CREATE TABLE entityimages (id INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT, location_id INTEGER UNIQUE, character_id INTEGER UNIQUE, content_type TEXT NOT NULL, data BLOB NOT NULL, CONSTRAINT entityimages_location_id_fkey FOREIGN KEY (location_id) REFERENCES locations(id) ON DELETE CASCADE ON UPDATE CASCADE, CONSTRAINT entityimages_character_id_fkey FOREIGN KEY (character_id) REFERENCES characters(id) ON DELETE CASCADE ON UPDATE CASCADE)');
+      }
+    }
+  },
+  {
+    version: '1.7.0',
+    up: async (transaction) => {
+      const provider = process.env.DATABASE_PROVIDER || 'sqlite';
+      const definitions = [
+        ['sessionnote_locations', 'location_id', 'locations'],
+        ['sessionnote_characters', 'character_id', 'characters']
+      ];
+      for (const [table, entityColumn, entityTable] of definitions) {
+        const existing = provider === 'mysql'
+          ? await transaction.$queryRawUnsafe('SELECT TABLE_NAME FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = ?', table)
+          : await transaction.$queryRawUnsafe("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?", table);
+        if (!existing.length) {
+          await transaction.$executeRawUnsafe(`CREATE TABLE ${table} (session_note_id INTEGER NOT NULL, ${entityColumn} INTEGER NOT NULL, PRIMARY KEY (session_note_id, ${entityColumn}), FOREIGN KEY (session_note_id) REFERENCES sessionnotes(id) ON DELETE CASCADE ON UPDATE CASCADE, FOREIGN KEY (${entityColumn}) REFERENCES ${entityTable}(id) ON DELETE CASCADE ON UPDATE CASCADE)`);
+        }
       }
     }
   }

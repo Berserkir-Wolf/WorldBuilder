@@ -47,6 +47,7 @@ model Location {
   description    String?
   parentLocation Int?         @map("parent_location")
   image          EntityImage?
+  sessionNotes   SessionNoteLocation[]
 
   @@map("locations")
 }
@@ -59,6 +60,7 @@ model Character {
   location    Int?
   affiliation Int?
   image       EntityImage?
+  sessionNotes SessionNoteCharacter[]
 
   @@map("characters")
 }
@@ -120,9 +122,31 @@ model LocationNote {
 }
 
 model SessionNote {
-  id        Int      @id @default(autoincrement())
-  createdAt DateTime @default(now()) @map("created_at")
-  notes     String?
+  id         Int                    @id @default(autoincrement())
+  createdAt  DateTime               @default(now()) @map("created_at")
+  notes      String?                @db.LongText
+  locations  SessionNoteLocation[]
+  characters SessionNoteCharacter[]
 
   @@map("sessionnotes")
+}
+
+model SessionNoteLocation {
+  sessionNoteId Int         @map("session_note_id")
+  locationId    Int         @map("location_id")
+  sessionNote   SessionNote @relation(fields: [sessionNoteId], references: [id], onDelete: Cascade)
+  location      Location    @relation(fields: [locationId], references: [id], onDelete: Cascade)
+
+  @@id([sessionNoteId, locationId])
+  @@map("sessionnote_locations")
+}
+
+model SessionNoteCharacter {
+  sessionNoteId Int         @map("session_note_id")
+  characterId   Int         @map("character_id")
+  sessionNote   SessionNote @relation(fields: [sessionNoteId], references: [id], onDelete: Cascade)
+  character     Character   @relation(fields: [characterId], references: [id], onDelete: Cascade)
+
+  @@id([sessionNoteId, characterId])
+  @@map("sessionnote_characters")
 }
