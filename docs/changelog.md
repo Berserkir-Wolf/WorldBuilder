@@ -8,6 +8,13 @@ The application version is maintained in [`app/web-app/package.json`](https://gi
 
 Changes that have not yet been included in a versioned release.
 
+## [0.0.9] - 2026-12-28
+
+### Added
+
+- Added an administrator Settings page for the base URL and trusted proxy IP addresses or CIDR ranges.
+- Added trusted RFC 7239 `Forwarded` and `X-Forwarded-*` header support and secure cookies for HTTPS terminated at a trusted proxy.
+
 ## [0.0.7] - 2026-12-23
 
 Entity image uploads for character and location details.

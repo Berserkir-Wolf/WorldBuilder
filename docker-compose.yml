@@ -8,16 +8,17 @@ services:
         - linux/amd64
       provenance: false
       args:
-        APP_VERSION: ${APP_VERSION:-0.0.7}
+        APP_VERSION: ${APP_VERSION:-0.0.9}
       tags:
         - berserkirwolf/worldbuilder:latest
-        - berserkirwolf/worldbuilder:${APP_VERSION:-0.0.7}
+        - berserkirwolf/worldbuilder:${APP_VERSION:-0.0.9}
     ports:
       - "8080:3000"
     environment:
       DATABASE_PROVIDER: ${DATABASE_PROVIDER:-sqlite}
       DATABASE_URL: ${DATABASE_URL:-/app/data/worldbuilder.db}
-      BASE_URL: /
+      BASE_URL: ${BASE_URL:-}
+      TRUSTED_PROXIES: ${TRUSTED_PROXIES:-}
       UPLOAD_FOLDER: /app/data/uploads
       MYSQL_HOST: ${MYSQL_HOST:-mysql}
       MYSQL_PORT: ${MYSQL_PORT:-3306}

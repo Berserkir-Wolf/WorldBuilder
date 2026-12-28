@@ -221,6 +221,27 @@ const paths = {
         ...allPaths,
         ...resourcePaths(resourceName)
     }), authPaths),
+    '/api/admin/settings/trusted-proxies': {
+        get: {
+            summary: 'Get trusted proxy settings (administrator only)',
+            responses: {
+                200: { description: 'Trusted proxies, source, and environment lock state.', content: { 'application/json': { schema: { $ref: '#/components/schemas/TrustedProxies' } } } },
+                401: errorResponse,
+                403: errorResponse
+            }
+        },
+        put: {
+            summary: 'Update trusted proxy IP addresses and CIDR ranges (administrator only)',
+            requestBody: { required: true, content: { 'application/json': { schema: { type: 'object', required: ['trustedProxies'], properties: { trustedProxies: { type: 'string', maxLength: 255 } } } } } },
+            responses: {
+                200: { description: 'Settings saved and applied.', content: { 'application/json': { schema: { $ref: '#/components/schemas/TrustedProxies' } } } },
+                400: errorResponse,
+                401: errorResponse,
+                403: errorResponse,
+                500: errorResponse
+            }
+        }
+    },
     ...['locations', 'characters'].reduce((allPaths, resourceName) => ({
         ...allPaths,
         [`/api/${resourceName}/{id}/image`]: {
@@ -269,6 +290,14 @@ const paths = {
 };
 
 const schemas = {
+    TrustedProxies: {
+        type: 'object',
+        properties: {
+            trustedProxies: { type: 'string', description: 'Comma-separated IP addresses or CIDR ranges.' },
+            locked: { type: 'boolean' },
+            source: { type: 'string', enum: ['database', 'environment'] }
+        }
+    },
     Error: {
         type: 'object',
         required: ['error'],

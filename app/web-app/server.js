@@ -9,8 +9,10 @@ const session = require('express-session');
 const swaggerUi = require('swagger-ui-express');
 const fs = require('fs');
 const path = require('path');
+const net = require('net');
 const { createOpenApiDocument } = require('./openapi');
 const { hashPassword, verifyPassword, publicUser } = require('./auth');
+const { acceptForwardedHeader } = require('./proxy-headers');
 const PrismaSessionStore = require('./session-store');
 const applicationVersion = require('./package.json').version;
 
@@ -18,6 +20,8 @@ const app = express();
 const port = process.env.PORT || 3000;
 const envBaseUrl = process.env.BASE_URL;
 const baseUrlLockedByEnvironment = envBaseUrl !== undefined && String(envBaseUrl).trim() !== '';
+const envTrustedProxies = process.env.TRUSTED_PROXIES;
+const trustedProxiesLockedByEnvironment = envTrustedProxies !== undefined && envTrustedProxies.trim() !== '';
 const prisma = new PrismaClient();
 
 function getBasePath(baseUrl) {
@@ -51,6 +55,7 @@ const lastRotationByFile = {
 const apiRouter = express.Router();
 const authRouter = express.Router();
 const adminRouter = express.Router();
+const proxyValidationApp = express();
 let basePath = '';
 
 function normalizeBaseUrlValue(value) {
@@ -60,17 +65,39 @@ function normalizeBaseUrlValue(value) {
 
 async function resolveBasePath() {
     if (baseUrlLockedByEnvironment) {
-        const lockedBaseUrl = normalizeBaseUrlValue(envBaseUrl);
-        await prisma.applicationSetting.upsert({
-            where: { settingName: 'baseurl' },
-            update: { settingValue: lockedBaseUrl },
-            create: { settingName: 'baseurl', settingValue: lockedBaseUrl }
-        });
-        return getBasePath(lockedBaseUrl);
+        return getBasePath(normalizeBaseUrlValue(envBaseUrl));
     }
 
     const baseUrlSetting = await prisma.applicationSetting.findUnique({ where: { settingName: 'baseurl' } });
     return getBasePath(baseUrlSetting?.settingValue || '/');
+}
+
+function parseTrustedProxies(value) {
+    if (typeof value !== 'string' || value.length > 255) {
+        throw new Error('Trusted proxies must be a comma-separated list of IP addresses or CIDR ranges (maximum 255 characters).');
+    }
+    if (!value.trim()) return [];
+    const proxies = value.split(',').map((entry) => {
+        const address = entry.trim();
+        const parts = address.split('/');
+        const version = net.isIP(parts[0]);
+        const maxBits = version === 4 ? 32 : 128;
+        if (!version || parts.length > 2 || (parts.length === 2 && (!/^\d+$/.test(parts[1]) || Number(parts[1]) < 1 || Number(parts[1]) > maxBits))) {
+            throw new Error(`Invalid trusted proxy address or CIDR range: ${address || '(empty)'}`);
+        }
+        return address;
+    });
+    try {
+        proxyValidationApp.set('trust proxy', proxies);
+    } catch (error) {
+        throw new Error(`Invalid trusted proxy configuration: ${error.message}`);
+    }
+    return proxies;
+}
+
+async function resolveTrustedProxies() {
+    const setting = await prisma.applicationSetting.findUnique({ where: { settingName: 'trustedproxies' } });
+    return parseTrustedProxies(trustedProxiesLockedByEnvironment ? envTrustedProxies : (setting?.settingValue || ''));
 }
 
 function formatDateStamp(date) {
@@ -146,10 +173,6 @@ function logActivity(message) {
 }
 
 function getRequestIp(req) {
-    const forwardedFor = req.headers['x-forwarded-for'];
-    if (typeof forwardedFor === 'string' && forwardedFor.length > 0) {
-        return forwardedFor.split(',')[0].trim();
-    }
     return req.ip || req.socket?.remoteAddress || 'unknown';
 }
 
@@ -162,6 +185,7 @@ setInterval(() => {
     rotateLogIfNeeded(activityLogPath);
 }, logRotationIntervalMs).unref();
 
+app.use(acceptForwardedHeader);
 app.use(express.json());
 app.use(session({
     name: 'worldbuilder.session',
@@ -176,6 +200,13 @@ app.use(session({
         maxAge: 1000 * 60 * 60 * 24 * 7
     }
 }));
+
+app.use((req, res, next) => {
+    if (process.env.NODE_ENV === 'production' && req.session) {
+        req.session.cookie.secure = req.secure;
+    }
+    next();
+});
 
 app.use((req, res, next) => {
     res.on('finish', () => {
@@ -353,7 +384,7 @@ adminRouter.put('/settings/appname', async (req, res) => {
 
 adminRouter.get('/settings/baseurl', async (req, res) => {
     const setting = await prisma.applicationSetting.findUnique({ where: { settingName: 'baseurl' } });
-    const configuredBaseUrl = setting?.settingValue || '/';
+    const configuredBaseUrl = baseUrlLockedByEnvironment ? normalizeBaseUrlValue(envBaseUrl) : (setting?.settingValue || '/');
     return res.json({
         baseUrl: configuredBaseUrl,
         locked: baseUrlLockedByEnvironment,
@@ -366,7 +397,18 @@ adminRouter.put('/settings/baseurl', async (req, res) => {
         return res.status(403).json({ error: 'Base URL is managed by BASE_URL environment variable.' });
     }
 
-    const baseUrl = normalizeBaseUrlValue(req.body.baseUrl);
+    if (typeof req.body.baseUrl !== 'string' || !req.body.baseUrl.trim() || req.body.baseUrl.length > 255) {
+        return res.status(400).json({ error: 'Base URL must be a non-empty path or URL of at most 255 characters.' });
+    }
+    let baseUrl;
+    try {
+        baseUrl = normalizeBaseUrlValue(req.body.baseUrl);
+    } catch (error) {
+        return res.status(400).json({ error: 'Invalid base URL.' });
+    }
+    if (!baseUrl.startsWith('/') || baseUrl.startsWith('//') || /[?#\s]/.test(baseUrl)) {
+        return res.status(400).json({ error: 'Base URL must contain a valid path without a query or fragment.' });
+    }
     const setting = await prisma.applicationSetting.upsert({
         where: { settingName: 'baseurl' },
         update: { settingValue: baseUrl },
@@ -380,6 +422,42 @@ adminRouter.put('/settings/baseurl', async (req, res) => {
         source: 'database',
         requiresRestart: true
     });
+});
+
+adminRouter.get('/settings/trusted-proxies', async (req, res) => {
+    try {
+        const proxies = await resolveTrustedProxies();
+        return res.json({ trustedProxies: proxies.join(', '), locked: trustedProxiesLockedByEnvironment, source: trustedProxiesLockedByEnvironment ? 'environment' : 'database' });
+    } catch (error) {
+        logError('Unable to load trusted proxies.', error);
+        return res.status(500).json({ error: 'Unable to load trusted proxies.' });
+    }
+});
+
+adminRouter.put('/settings/trusted-proxies', async (req, res) => {
+    if (trustedProxiesLockedByEnvironment) {
+        return res.status(403).json({ error: 'Trusted proxies are managed by TRUSTED_PROXIES environment variable.' });
+    }
+    let proxies;
+    try {
+        proxies = parseTrustedProxies(req.body.trustedProxies);
+    } catch (error) {
+        return res.status(400).json({ error: error.message });
+    }
+    try {
+        const value = proxies.join(',');
+        await prisma.applicationSetting.upsert({
+            where: { settingName: 'trustedproxies' },
+            update: { settingValue: value },
+            create: { settingName: 'trustedproxies', settingValue: value }
+        });
+        app.set('trust proxy', proxies);
+        logActivity(`trusted proxies updated by ${getUserLabel(req.user)}`);
+        return res.json({ trustedProxies: proxies.join(', '), locked: false, source: 'database' });
+    } catch (error) {
+        logError('Unable to save trusted proxies.', error);
+        return res.status(500).json({ error: 'Unable to save trusted proxies.' });
+    }
 });
 
 adminRouter.get('/settings/versions', async (req, res) => {
@@ -800,12 +878,14 @@ function mountApplicationRoutes(currentBasePath) {
     app.get(`${currentBasePath}/edit/locations`, (req, res) => res.sendFile(path.join(publicDirectory, 'index.html')));
     app.get(`${currentBasePath}/edit/sessions`, (req, res) => res.sendFile(path.join(publicDirectory, 'index.html')));
     app.get(`${currentBasePath}/admin`, (req, res) => res.sendFile(path.join(publicDirectory, 'index.html')));
+    app.get(`${currentBasePath}/settings`, (req, res) => res.sendFile(path.join(publicDirectory, 'index.html')));
     app.use(appRootPath, express.static(publicDirectory));
 }
 
 async function start() {
     await prisma.$connect();
 
+    app.set('trust proxy', await resolveTrustedProxies());
     basePath = await resolveBasePath();
     mountApplicationRoutes(basePath);
 
